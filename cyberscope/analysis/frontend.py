@@ -216,7 +216,7 @@ def parse_frontend(b, path, source):
             continue
         method = method.upper()
         ev = b.evidence(path, 'frontend.http_request', node.start_point.row + 1, 'Syntax-tree HTTP call; URL and method are literal or immutable local constants')
-        asset = b.asset(f'frontend_request:{path}:{node.start_byte}', f'{method} HTTP request', 'network', 'http_request', ev, method=method, resolution='unresolved')
+        asset = b.asset(f'frontend_request:{path}:{node.start_byte}', f'{method} HTTP request', 'network', 'http_request', ev, method=method, resolution='unresolved', is_security_asset=True, is_entry_point=True, attack_surface_role='frontend_entry_point')
         b.link(module, asset, 'makes_request', ev.rule, ev)
         req = Request(asset, url, method, ev, support, base)
         if client in context.imports and base is None:

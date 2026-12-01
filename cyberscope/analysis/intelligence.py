@@ -1,16 +1,37 @@
 """Bounded static relationship rules. No submitted code is imported or executed."""
 import ast
 from dataclasses import dataclass, field
+import re
 from urllib.parse import urlsplit
 
 
 HTTP_METHODS = {'GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'}
 DATABASES = {
     'sqlite3.connect': 'SQLite', 'psycopg.connect': 'PostgreSQL',
-    'psycopg2.connect': 'PostgreSQL', 'pymongo.MongoClient': 'MongoDB',
+    'psycopg2.connect': 'PostgreSQL', 'psycopg3.connect': 'PostgreSQL',
+    'asyncpg.connect': 'PostgreSQL', 'asyncpg.create_pool': 'PostgreSQL',
+    'mysql.connector.connect': 'MySQL', 'pymysql.connect': 'MySQL',
+    'pymongo.MongoClient': 'MongoDB', 'motor.motor_asyncio.AsyncIOMotorClient': 'MongoDB',
     'sqlalchemy.create_engine': 'SQLAlchemy',
     'sqlalchemy.ext.asyncio.create_async_engine': 'SQLAlchemy',
     'redis.Redis': 'Redis', 'redis.from_url': 'Redis',
+    'peewee.SqliteDatabase': 'SQLite', 'peewee.PostgresqlDatabase': 'PostgreSQL',
+    'peewee.MySQLDatabase': 'MySQL', 'tortoise.Tortoise.init': 'Tortoise ORM',
+}
+CMD_RUNNERS = {
+    'subprocess.run': 'subprocess.run',
+    'subprocess.Popen': 'subprocess.Popen',
+    'subprocess.call': 'subprocess.call',
+    'subprocess.check_output': 'subprocess.check_output',
+    'subprocess.check_call': 'subprocess.check_call',
+    'os.system': 'os.system',
+    'os.popen': 'os.popen',
+    'posix.system': 'os.system',
+}
+FILE_DOWNLOAD_CALLS = {
+    'fastapi.responses.FileResponse', 'starlette.responses.FileResponse',
+    'flask.send_file', 'flask.send_from_directory',
+    'django.http.FileResponse',
 }
 SESSION_FACTORIES = {'sqlalchemy.orm.sessionmaker', 'sqlalchemy.ext.asyncio.async_sessionmaker',
                      'sqlalchemy.orm.Session', 'sqlalchemy.ext.asyncio.AsyncSession'}
@@ -21,7 +42,8 @@ AUTH_SCHEMES = {
 }
 AUTH_DECORATORS = {'flask_login.login_required', 'flask_jwt_extended.jwt_required',
                    'django.contrib.auth.decorators.login_required',
-                   'django.contrib.auth.decorators.permission_required'}
+                   'django.contrib.auth.decorators.permission_required',
+                   'flask_security.auth_required', 'flask_security.roles_required'}
 AUTH_MIDDLEWARE = {'starlette.middleware.authentication.AuthenticationMiddleware',
                    'django.contrib.auth.middleware.AuthenticationMiddleware'}
 DEPENDENCIES = {'fastapi.Depends', 'fastapi.Security'}
@@ -80,6 +102,44 @@ def http_target(value):
     except ValueError:
         pass
     return None
+
+
+def extract_inputs(node, route_path):
+    inputs = []
+    if route_path:
+        path_params = re.findall(r'\{([a-zA-Z_][a-zA-Z0-9_]*)(?::[^}]+)?\}', route_path)
+        path_params.extend(re.findall(r'<(?:\w+:)?([a-zA-Z_][a-zA-Z0-9_]*)>', route_path))
+        for p in set(path_params):
+            inputs.append(f'{p} (path)')
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        for arg in [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]:
+            name = arg.arg
+            if name in {'self', 'cls', 'request'}:
+                continue
+            ann_text = symbol(arg.annotation) if arg.annotation else ''
+            if not ann_text and isinstance(arg.annotation, ast.Name):
+                ann_text = arg.annotation.id
+            if any(name == p.split()[0] for p in inputs):
+                continue
+            if 'UploadFile' in ann_text or 'File' in ann_text:
+                inputs.append(f'{name} (file_upload)')
+            elif ann_text and ann_text[0].isupper() and ann_text not in {'Depends', 'Security'}:
+                inputs.append(f'{name} (body:{ann_text})')
+            elif ann_text not in {'Depends', 'Security'}:
+                inputs.append(f'{name} (param)')
+        for item in local_nodes(node):
+            if isinstance(item, ast.Attribute) and symbol(item.value) in {'request', 'req'}:
+                attr = item.attr
+                if attr in {'args', 'GET'} and not any('(query' in i for i in inputs):
+                    inputs.append('request.args (query)')
+                elif attr in {'form', 'POST', 'json', 'data'} and not any('(body' in i for i in inputs):
+                    inputs.append(f'request.{attr} (body)')
+                elif attr in {'files', 'FILES'} and not any('(file' in i for i in inputs):
+                    inputs.append(f'request.{attr} (file_upload)')
+            elif isinstance(item, ast.Call) and symbol(item.func) in {'request.get_json', 'req.get_json'}:
+                if not any('(body' in i for i in inputs):
+                    inputs.append('request.get_json() (body)')
+    return inputs
 
 
 class PythonIntelligence:
@@ -144,8 +204,20 @@ class PythonIntelligence:
                         continue
                     optional = call and any(k.arg == 'optional' and not (isinstance(k.value, ast.Constant) and k.value.value is False) for k in call.keywords)
                     ev = b.evidence(path, 'auth.decorator', dec.lineno, 'Recognized authentication decorator; enforcement is not runtime verified')
-                    auth = b.asset('auth:' + resolved, resolved.rsplit('.', 1)[-1], 'identity', 'authentication_guard', ev)
+                    auth = b.asset('auth:' + resolved, resolved.rsplit('.', 1)[-1], 'identity', 'authentication_guard', ev, is_security_asset=True, attack_surface_role='auth_boundary')
                     self.auth_edges.append((fn, auth, ev, not optional))
+            is_upload = any(
+                'UploadFile' in (symbol(a.annotation) if a.annotation else '')
+                for a in [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
+            ) or any(
+                isinstance(item, ast.Attribute) and item.attr in {'files', 'FILES'} and symbol(item.value) in {'request', 'req'}
+                for item in local_nodes(node)
+            )
+            if is_upload:
+                ev_up = b.evidence(path, 'file.upload_handler', node.lineno, f'File upload handler in {node.name}')
+                up_asset = b.asset(f'upload:{path}:{node.name}', f'File upload ({node.name})', 'application', 'sensitive_operation', ev_up,
+                                   operation='file_upload', is_security_asset=True, is_sensitive=True, attack_surface_role='sensitive_sink')
+                b.link(fn, up_asset, 'handles_file_upload', 'file.upload_handler', ev_up)
             for item in local_nodes(node):
                 if isinstance(item, (ast.Assign, ast.AnnAssign)):
                     self.assignment(b, item, locals_, fn)
@@ -161,6 +233,19 @@ class PythonIntelligence:
                 ev = b.evidence(path, 'python.route_handler', decorator.lineno, 'Route decorator is attached to this handler')
                 b.link(route, handler[0], 'handled_by', ev.rule, ev)
                 self.add_dependencies(b, handler[0], decorator, {})
+                inputs = extract_inputs(node, value)
+                b.assets[route].attributes.update(
+                    inputs=inputs,
+                    has_user_input=len(inputs) > 0,
+                    privileged=any(x in (value or '').lower() for x in ['/admin', '/manage', '/internal']),
+                    is_security_asset=True,
+                    is_entry_point=True,
+                    attack_surface_role='entry_point',
+                )
+                b.assets[handler[0]].attributes.update(
+                    is_security_asset=True,
+                    attack_surface_role='request_handler',
+                )
                 self.routes.append({'asset': route, 'handler': handler[0], 'owner': f'{module_name}.{owner}',
                                     'path': value, 'methods': methods, 'evidence': ev})
         # Django literal path declarations attach imported or local handlers.
@@ -213,7 +298,7 @@ class PythonIntelligence:
         ev = b.evidence(self.path, 'database.constructor', call.lineno, 'Recognized database client constructor; connection details are not retained')
         if name in DATABASES:
             engine = DATABASES[name]
-            asset = b.asset(f'database:{self.path}:{call.lineno}', f'{engine} connection', 'data', 'database', ev, [engine], connection_details='not retained')
+            asset = b.asset(f'database:{self.path}:{call.lineno}', f'{engine} connection', 'data', 'database', ev, [engine], connection_details='not retained', is_security_asset=True, is_sensitive=True, attack_surface_role='data_store')
             self.bindings[ref] = ('database', asset, [ev])
             self.binding_uses.append((owner, ref, ev))
         elif name in SESSION_FACTORIES:
@@ -224,7 +309,7 @@ class PythonIntelligence:
             ev = b.evidence(self.path, 'auth.security_scheme', call.lineno, 'Recognized FastAPI security dependency constructor')
             auto_error = keyword(call, 'auto_error')
             mandatory = auto_error is None or (isinstance(auto_error, ast.Constant) and auto_error.value is True)
-            asset = b.asset(f'auth_scheme:{self.path}:{call.lineno}', name.rsplit('.', 1)[-1], 'identity', 'authentication_scheme', ev, required_by_declaration=mandatory)
+            asset = b.asset(f'auth_scheme:{self.path}:{call.lineno}', name.rsplit('.', 1)[-1], 'identity', 'authentication_scheme', ev, required_by_declaration=mandatory, is_security_asset=True, attack_surface_role='auth_boundary')
             self.bindings[ref] = ('auth' if mandatory else 'optional_auth', asset, [ev])
             self.exports[ref] = asset
         elif name in {'httpx.Client', 'httpx.AsyncClient', 'requests.Session'}:
@@ -239,6 +324,38 @@ class PythonIntelligence:
         name = self.resolve(node.func, locals_)
         ev = b.evidence(self.path, 'python.call', node.lineno, 'Explicit call expression; branching and runtime invocation are unresolved')
         self.calls.append((owner, name, 'calls', ev))
+        if name in CMD_RUNNERS:
+            runner = CMD_RUNNERS[name]
+            ev_cmd = b.evidence(self.path, 'command.subprocess', node.lineno, f'System command execution call ({runner})')
+            cmd_asset = b.asset(f'cmd:{self.path}:{node.lineno}', f'Command execution ({runner.rsplit(".", 1)[-1]})', 'application', 'sensitive_operation', ev_cmd,
+                                operation='command_execution', runner=runner, is_security_asset=True, is_sensitive=True, attack_surface_role='sensitive_sink')
+            b.link(owner, cmd_asset, 'executes_command', 'command.subprocess', ev_cmd)
+        if name in FILE_DOWNLOAD_CALLS or (isinstance(node.func, ast.Name) and node.func.id in {'FileResponse', 'send_file', 'send_from_directory'}):
+            fn_call = name.rsplit('.', 1)[-1] if '.' in name else node.func.id
+            ev_dl = b.evidence(self.path, 'file.download', node.lineno, f'File download/serving ({fn_call})')
+            dl_asset = b.asset(f'file_dl:{self.path}:{node.lineno}', f'File download ({fn_call})', 'application', 'sensitive_operation', ev_dl,
+                               operation='file_download', is_security_asset=True, is_sensitive=True, attack_surface_role='sensitive_sink')
+            b.link(owner, dl_asset, 'serves_file', 'file.download', ev_dl)
+        if name in {'boto3.client', 'boto3.resource'} and node.args:
+            svc = string(node.args[0])
+            if svc:
+                svc_clean = svc.lower()
+                is_db = svc_clean in {'dynamodb', 'rds'}
+                category = 'data' if is_db else 'network'
+                subtype = 'database' if is_db else 'external_service'
+                tech = f'AWS {svc.upper()}'
+                ev_boto = b.evidence(self.path, 'aws.sdk', node.lineno, f'AWS SDK client constructor ({tech})')
+                target = b.asset(f'aws:{self.path}:{node.lineno}:{svc_clean}', tech, category, subtype, ev_boto, [tech],
+                                 is_security_asset=True, is_sensitive=True,
+                                 attack_surface_role='data_store' if is_db else 'external_service')
+                b.link(owner, target, 'connects_to_database' if is_db else 'calls_external_service', 'aws.sdk', ev_boto)
+        for sdk_prefix, sdk_name in [('stripe.', 'Stripe'), ('sendgrid.', 'SendGrid'), ('twilio.', 'Twilio'), ('openai.', 'OpenAI')]:
+            if name.startswith(sdk_prefix):
+                ev_sdk = b.evidence(self.path, f'sdk.{sdk_name.lower()}', node.lineno, f'{sdk_name} SDK integration call')
+                sdk_asset = b.asset(f'sdk:{self.path}:{sdk_name.lower()}', f'{sdk_name} Service', 'network', 'external_service', ev_sdk, [sdk_name],
+                                    is_security_asset=True, is_sensitive=True, attack_surface_role='external_service')
+                b.link(owner, sdk_asset, 'calls_external_service', f'sdk.{sdk_name.lower()}', ev_sdk)
+                break
         if isinstance(node.func, ast.Attribute):
             base = self.resolve(node.func.value, locals_)
             self.binding_uses.append((owner, base, ev))
@@ -249,7 +366,8 @@ class PythonIntelligence:
                 self.registrations.append((base, self.resolve(node.args[0], locals_), prefix, self.dependencies(node), ev, prefix_node is not None))
             if node.func.attr == 'add_middleware' and node.args and self.resolve(node.args[0]) in AUTH_MIDDLEWARE:
                 auth = b.asset(f'middleware:{self.path}:{node.lineno}', 'AuthenticationMiddleware', 'identity', 'authentication_middleware', ev,
-                               enforcement='authentication context only; route protection unresolved')
+                               enforcement='authentication context only; route protection unresolved',
+                               is_security_asset=True, attack_surface_role='auth_boundary')
                 self.calls.append((auth, base, 'middleware_on', ev))
         method = name.rsplit('.', 1)[-1].upper()
         if method in HTTP_METHODS and node.args:
@@ -268,7 +386,7 @@ class PythonIntelligence:
             b.cover('asset_type', 'Unresolved HTTP calls', False, 'Literal HTTP URLs only', 'A dynamic URL or client base URL could not be resolved')
             return
         ev = b.evidence(self.path, 'python.http_request', node.lineno, 'HTTP client call with a literal URL; runtime request unverified')
-        asset = b.asset(f'http:{self.path}:{node.lineno}:{node.col_offset}', f'{method} HTTP request', 'network', 'http_request', ev, method=method)
+        asset = b.asset(f'http:{self.path}:{node.lineno}:{node.col_offset}', f'{method} HTTP request', 'network', 'http_request', ev, method=method, is_security_asset=True, attack_surface_role='external_request')
         b.link(owner, asset, 'makes_request', ev.rule, ev)
         self.requests.append(Request(asset, url, method, ev, list(supporting), base))
 
@@ -412,10 +530,18 @@ def resolve_intelligence(b):
         for edge, chain in reachable(route.id, {'handled_by', 'depends_on', 'calls'}):
             if edge.type == 'uses_database':
                 b.link(route.id, edge.target, 'connects_to_database', 'relationship.route_database', chain[0], chain[1:], status='inferred')
+            elif edge.type == 'executes_command':
+                b.link(route.id, edge.target, 'executes_command', 'relationship.route_command', chain[0], chain[1:], status='inferred')
+            elif edge.type == 'handles_file_upload':
+                b.link(route.id, edge.target, 'handles_file_upload', 'relationship.route_file_upload', chain[0], chain[1:], status='inferred')
+            elif edge.type == 'serves_file':
+                b.link(route.id, edge.target, 'serves_file', 'relationship.route_file_download', chain[0], chain[1:], status='inferred')
         for edge, chain in reachable(route.id, {'handled_by', 'depends_on'}):
             if edge.type == 'requires_authentication':
                 route.attributes['authentication'] = 'required_by_declaration'
                 b.link(route.id, edge.target, 'requires_authentication', 'relationship.route_authentication', chain[0], chain[1:], status='inferred')
+        is_auth = route.attributes.get('authentication') == 'required_by_declaration'
+        route.attributes['auth_status'] = 'authenticated' if is_auth else 'public_unauthenticated'
 
     for c in b.intelligence:
         if getattr(c, 'kind', '') == 'frontend':
@@ -435,7 +561,8 @@ def resolve_intelligence(b):
         if origin:
             ev = req.evidence
             service = b.asset('external:' + origin, origin, 'network', 'external_service', ev,
-                              scope='HTTP origin; ownership and runtime reachability unverified')
+                              scope='HTTP origin; ownership and runtime reachability unverified',
+                              is_security_asset=True, is_sensitive=True, attack_surface_role='external_service')
             b.link(req.asset, service, 'calls_external_service', 'http.literal_origin', ev, req.supporting)
             b.assets[req.asset].attributes['resolution'] = 'external_origin'
             continue
@@ -457,3 +584,50 @@ def resolve_intelligence(b):
             b.assets[req.asset].attributes['resolution'] = 'ambiguous' if matches else 'unresolved'
             b.cover('asset_type', 'Unresolved frontend/backend matches', False, 'Unique literal method and effective path',
                     'No unique backend route match; proxies, deployment routing and parameterized paths are unresolved')
+
+    for route in all_routes:
+        for edge, _ in reachable(route.id, {'handled_by', 'depends_on', 'calls'}):
+            target_asset = b.assets.get(edge.target)
+            if target_asset and target_asset.subtype == 'python_function':
+                if target_asset.attributes.get('attack_surface_role') != 'request_handler':
+                    target_asset.attributes['is_security_asset'] = True
+                    target_asset.attributes['attack_surface_role'] = 'service'
+
+    for asset in b.assets.values():
+        if asset.subtype in {'api_route', 'url_pattern'}:
+            asset.attributes.setdefault('is_security_asset', True)
+            asset.attributes.setdefault('is_entry_point', True)
+            asset.attributes.setdefault('attack_surface_role', 'entry_point')
+        elif asset.subtype in {'database'}:
+            asset.attributes.setdefault('is_security_asset', True)
+            asset.attributes.setdefault('is_sensitive', True)
+            asset.attributes.setdefault('attack_surface_role', 'data_store')
+        elif asset.subtype in {'external_service'}:
+            asset.attributes.setdefault('is_security_asset', True)
+            asset.attributes.setdefault('is_sensitive', True)
+            asset.attributes.setdefault('attack_surface_role', 'external_service')
+        elif asset.subtype in {'authentication_guard', 'authentication_scheme', 'authentication_middleware'}:
+            asset.attributes.setdefault('is_security_asset', True)
+            asset.attributes.setdefault('attack_surface_role', 'auth_boundary')
+        elif asset.subtype in {'sensitive_operation'}:
+            asset.attributes.setdefault('is_security_asset', True)
+            asset.attributes.setdefault('is_sensitive', True)
+            asset.attributes.setdefault('attack_surface_role', 'sensitive_sink')
+        elif asset.subtype in {'http_request'}:
+            if asset.id.startswith('frontend_request:'):
+                asset.attributes.setdefault('is_security_asset', True)
+                asset.attributes.setdefault('is_entry_point', True)
+                asset.attributes.setdefault('attack_surface_role', 'frontend_entry_point')
+            else:
+                asset.attributes.setdefault('is_security_asset', True)
+                asset.attributes.setdefault('attack_surface_role', 'external_request')
+        elif asset.subtype in {'configured_published_port'}:
+            asset.attributes.setdefault('is_security_asset', True)
+            asset.attributes.setdefault('is_entry_point', True)
+            asset.attributes.setdefault('attack_surface_role', 'entry_point')
+        elif asset.subtype in {'container_service', 'declared_port'}:
+            asset.attributes.setdefault('is_security_asset', True)
+            asset.attributes.setdefault('attack_surface_role', 'infrastructure')
+        elif asset.attributes.get('attack_surface_role') not in {'request_handler', 'service'}:
+            asset.attributes.setdefault('is_security_asset', False)
+            asset.attributes.setdefault('attack_surface_role', 'internal_component')

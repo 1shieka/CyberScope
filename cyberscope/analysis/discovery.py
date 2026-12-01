@@ -124,7 +124,7 @@ def parse_python(b, path, text):
                 for target in targets:
                     if isinstance(target, ast.Name):
                         e = b.evidence(path, 'python.application_constructor', node.lineno, 'Recognized framework application/router constructor')
-                        app = b.asset(f'app:{path}:{target.id}', target.id, 'application', 'router' if kind.endswith(('APIRouter', 'Blueprint')) else 'web_application', e, [FRAMEWORKS[kind.split('.')[0]]])
+                        app = b.asset(f'app:{path}:{target.id}', target.id, 'application', 'router' if kind.endswith(('APIRouter', 'Blueprint')) else 'web_application', e, [FRAMEWORKS[kind.split('.')[0]]], is_security_asset=True, attack_surface_role='router')
                         objects[target.id] = app
                         b.link(module, app, 'defines', e.rule, e)
     for node in ast.walk(tree):
@@ -145,14 +145,14 @@ def parse_python(b, path, text):
                     if kw.arg == 'methods':
                         methods = [literal(x) for x in kw.value.elts if literal(x)] if isinstance(kw.value, (ast.List, ast.Tuple)) else ['DYNAMIC']
                 e = b.evidence(path, 'python.route_decorator', decorator.lineno, 'Literal route decorator bound to a recognized application/router')
-                route = b.asset(f'route:{path}:{node.lineno}:{value}', f'{"/".join(methods)} {safe(value)}', 'network', 'api_route', e, path=safe(value), methods=methods, handler=node.name)
+                route = b.asset(f'route:{path}:{node.lineno}:{value}', f'{"/".join(methods)} {safe(value)}', 'network', 'api_route', e, path=safe(value), methods=methods, handler=node.name, is_security_asset=True, is_entry_point=True, attack_surface_role='entry_point')
                 b.link(objects[owner], route, 'declares_route', e.rule, e)
                 routes.append((route, node, owner, decorator, value, methods))
         if isinstance(node, ast.Call) and resolved(node.func) in {'django.urls.path', 'django.urls.re_path'} and len(node.args) >= 2:
             value = literal(node.args[0])
             if value is not None:
                 e = b.evidence(path, 'django.url_pattern', node.lineno, 'Literal Django URL declaration; registration and handler resolution unverified')
-                route = b.asset(f'django:{path}:{node.lineno}', safe(value) or '/', 'network', 'url_pattern', e, ['Django'])
+                route = b.asset(f'django:{path}:{node.lineno}', safe(value) or '/', 'network', 'url_pattern', e, ['Django'], is_security_asset=True, is_entry_point=True, attack_surface_role='entry_point', path=safe(value) or '/', methods=['GET', 'POST'])
                 b.link(module, route, 'declares_url_pattern', e.rule, e)
     b.intelligence.append(PythonIntelligence(b, path, tree, module_name, module, aliases, objects, routes))
 
@@ -197,7 +197,7 @@ def parse_config(b, path, text):
             match = re.match(r'\s*EXPOSE\s+(\d{1,5})(?:/(tcp|udp))?\s*(?:#.*)?$', line, re.I)
             if match and 0 < int(match[1]) <= 65535:
                 ev = b.evidence(path, 'docker.expose', i, 'Docker EXPOSE instruction; does not prove a published port')
-                port = b.asset(f'port:{path}:{match[1]}', f'{match[1]}/{match[2] or "tcp"}', 'network', 'declared_port', ev)
+                port = b.asset(f'port:{path}:{match[1]}', f'{match[1]}/{match[2] or "tcp"}', 'network', 'declared_port', ev, is_security_asset=True, attack_surface_role='infrastructure')
                 b.link(config, port, 'declares_port', ev.rule, ev)
             match = re.match(r'\s*FROM\s+([a-zA-Z0-9][a-zA-Z0-9._:/@-]*)(?:\s|$)', line, re.I)
             if match:
@@ -216,7 +216,7 @@ def parse_config(b, path, text):
         if not isinstance(service, str) or not isinstance(settings, dict):
             continue
         ev = b.evidence(path, 'compose.service', description='Explicit Compose service declaration')
-        ids[service] = b.asset(f'service:{path}:{service}', safe(service), 'infrastructure', 'container_service', ev, ['Docker Compose'])
+        ids[service] = b.asset(f'service:{path}:{service}', safe(service), 'infrastructure', 'container_service', ev, ['Docker Compose'], is_security_asset=True, attack_surface_role='infrastructure')
         b.link(config, ids[service], 'defines_service', ev.rule, ev)
     for service, asset in ids.items():
         settings = services[service]
@@ -239,7 +239,7 @@ def parse_config(b, path, text):
                 if not re.fullmatch(r'(?:[0-9.]+:)?\d{1,5}(?::\d{1,5})?(?:/(?:tcp|udp))?', value):
                     continue
                 ev = b.evidence(path, 'compose.published_port', description='Literal Compose ports declaration; deployment reachability unverified')
-                target = b.asset(f'published:{path}:{service}:{index}', value, 'network', 'configured_published_port', ev)
+                target = b.asset(f'published:{path}:{service}:{index}', value, 'network', 'configured_published_port', ev, is_security_asset=True, is_entry_point=True, attack_surface_role='entry_point')
                 b.link(asset, target, 'configures_port', ev.rule, ev)
 
 
