@@ -1,0 +1,8 @@
+.git
+.venv
+.cyberscope
+dist
+demo
+examples
+tests
+**/__pycache__
