@@ -75,8 +75,17 @@ class Jobs:
             self.thread.join(timeout=5)
 
 
+DEFAULT_HOSTS = ['localhost', '127.0.0.1', 'testserver']
+
+
+def allowed_hosts():
+    """Loopback by default; CYBERSCOPE_ALLOWED_HOSTS adds comma-separated hostnames for container or private deployments."""
+    extra = [h.strip() for h in os.environ.get('CYBERSCOPE_ALLOWED_HOSTS', '').split(',') if h.strip()]
+    return DEFAULT_HOSTS + extra
+
+
 def create_app(data_dir=None):
-    store = Store(data_dir or os.environ.get('CYBERSCOPE_DATA_DIR', PROJECT / '.cyberscope'))
+    store = Store(data_dir or os.environ.get('CYBERSCOPE_DATA_DIR', Path.cwd() / '.cyberscope'))
     jobs = Jobs(store)
 
     @asynccontextmanager
@@ -90,7 +99,7 @@ def create_app(data_dir=None):
     app = FastAPI(title='CyberScope', version='0.2.0', lifespan=lifespan)
     app.state.store = store
     app.state.jobs = jobs
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=['localhost', '127.0.0.1', 'testserver'])
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts())
 
     @app.middleware('http')
     async def local_boundary(request, call_next):

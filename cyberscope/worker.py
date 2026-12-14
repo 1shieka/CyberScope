@@ -14,6 +14,16 @@ from cyberscope.models import ScanResult
 from cyberscope.storage import Store
 
 
+def analyze(root, progress=None, mapping=None):
+    """Run the full static pipeline on an extracted source tree and return a serializable result."""
+    discovery = discover(root, progress or (lambda value, stage: None))
+    if mapping:
+        mapping()
+    edges = map_relationships(discovery)
+    result = ScanResult(assets=discovery.assets, relationships=edges, files=discovery.files, coverage=discovery.coverage, modules={'discovery': {'status': 'completed'}, 'relationships': {'status': 'completed', 'version': '2.0', 'scope': 'Static relationship intelligence; runtime behavior unverified'}, 'attack_surface': surface.analyze(discovery.assets, edges), 'vulnerabilities': vulnerabilities.detect(discovery.assets)})
+    return result.model_dump(mode='json')
+
+
 def run(directory, scan_id):
     store = Store(directory)
     work = Path(directory) / 'work' / scan_id
@@ -28,11 +38,8 @@ def run(directory, scan_id):
         else:
             root = extract_zip(work / 'input.zip', work / 'source')
         store.update(scan_id, status='analyzing', stage='Building file inventory', progress=30)
-        discovery = discover(root, lambda value, stage: store.update(scan_id, progress=value, stage=stage))
-        store.update(scan_id, status='mapping', stage='Resolving evidence-backed relationships', progress=85)
-        edges = map_relationships(discovery)
-        result = ScanResult(assets=discovery.assets, relationships=edges, files=discovery.files, coverage=discovery.coverage, modules={'discovery': {'status': 'completed'}, 'relationships': {'status': 'completed', 'version': '2.0', 'scope': 'Static relationship intelligence; runtime behavior unverified'}, 'attack_surface': surface.analyze(discovery.assets, edges), 'vulnerabilities': vulnerabilities.detect(discovery.assets)})
-        store.update(scan_id, result=result.model_dump(), status='completed', stage='Analysis complete', progress=100)
+        result = analyze(root, lambda value, stage: store.update(scan_id, progress=value, stage=stage), lambda: store.update(scan_id, status='mapping', stage='Resolving evidence-backed relationships', progress=85))
+        store.update(scan_id, result=result, status='completed', stage='Analysis complete', progress=100)
     except InputError as exc:
         store.update(scan_id, status='failed', stage='Scan failed', error=str(exc))
     except Exception:
