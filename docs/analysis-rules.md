@@ -1,8 +1,8 @@
-# CyberScope prototype contract
+# Analysis rules and data model
 
 ## Scope and milestones
 
-Milestone 1 provides repository ingestion/discovery, explicit structural relationships and an interactive graph. Milestone 2 adds relationship intelligence across supported frontend and Python application patterns. Public HTTPS GitHub repositories and ZIP uploads enter the identical analysis pipeline. Local folders can be zipped; direct server-path submission is unavailable. The prototype is local, single-user software, bound to loopback. Sites hosting cannot run the required Python/Git worker; no hosted deployment is part of these milestones.
+Milestone 1 provides repository ingestion/discovery, explicit structural relationships and an interactive graph. Milestone 2 adds relationship intelligence across supported frontend and Python application patterns. Public HTTPS GitHub repositories and ZIP uploads enter the identical analysis pipeline. Local folders can be zipped; direct server-path submission is unavailable. CyberScope is local, single-user software, bound to loopback by default. Serverless hosts cannot run the Python/Git worker; see the README for the static demo build and container deployment.
 
 Supported repository observations: Python modules, imported frameworks, Flask/FastAPI application objects and literal route decorators, Django literal URL patterns, requirements.txt, pyproject.toml project dependencies, package.json metadata, Dockerfile EXPOSE and FROM, Compose services/depends_on/ports/image, and JSON/YAML configuration presence. No vulnerability checks or risk scores run yet.
 

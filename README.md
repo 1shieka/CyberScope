@@ -1,63 +1,88 @@
-# CyberScope — Intelligent Attack Surface Discovery & Mapping
+# CyberScope
 
-A local, deterministic repository attack surface explorer. Submit a public GitHub repository or upload a ZIP, then inspect discovered security assets, their execution paths, and the source evidence behind them.
+**Map the real attack surface of a codebase from source.**
 
-CyberScope maps what actually matters from a security perspective: external entry points, user-controlled inputs, request execution paths, authentication boundaries, sensitive data access, file operations, command execution sinks, and external third-party integrations.
+CyberScope finds an application's entry points, authentication boundaries and sensitive sinks, then traces the execution paths between them. Each node and edge in the graph links back to the file, line and rule that produced it.
 
-Requires Python 3.11+ and Git for GitHub submissions. macOS and Linux are supported by the worker's process and resource limits.
+[![CI](https://github.com/1shieka/CyberScope/actions/workflows/ci.yml/badge.svg)](https://github.com/1shieka/CyberScope/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.11%2B-3776ab)
+[![License: MIT](https://img.shields.io/badge/license-MIT-34d399)](LICENSE)
 
-## Run locally
+<!-- Add a screenshot or GIF of the graph here: docs/screenshot.png -->
+
+- **Static and deterministic.** It uses AST and Tree-sitter parsing only. Submitted code is never executed, and no AI or external APIs are involved.
+- **Evidence first.** Every finding carries `path:line`, an extraction rule ID, and a *discovered* or *inferred* status.
+- **Local by default.** Source is deleted after each scan, and secrets are stripped before anything is stored.
+
+## Quick start
+
+Requires Python 3.11+ and Git. Runs on macOS and Linux.
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python -m uvicorn cyberscope.app:app --host 127.0.0.1 --port 8000
+git clone https://github.com/1shieka/CyberScope.git && cd CyberScope
+python3 -m venv .venv && .venv/bin/pip install -e .
+.venv/bin/cyberscope
 ```
 
-Open http://127.0.0.1:8000. Use one server process and one application instance per data directory. Scan metadata and results persist in `.cyberscope/scans.sqlite3`; set `CYBERSCOPE_DATA_DIR` to change the directory. Submitted source is deleted after each scan.
+Open <http://localhost:8000>. Paste a public GitHub URL, or upload a ZIP of a local folder (up to 25 MiB). To try it immediately, upload [`examples/relationship-demo.zip`](examples/relationship-demo.zip).
 
-The dashboard includes:
-- **Interactive Attack Surface Graph**: Displays security-relevant assets with directional execution edges, highlighting external entry points, auth boundaries, handlers, services, data stores, external APIs, and sensitive sinks.
-- **Interactive Execution Path Tracing**: Click any endpoint or asset to trace its complete incoming callers and outgoing execution chain up to sensitive operations.
-- **Attack Paths View**: Direct end-to-end paths from entry points through handlers and services to sensitive data stores or sinks, highlighting potential unprotected sensitive paths.
-- **Security Assessment**: Highlights public vs authenticated entry points, accepted user inputs, file upload/download functionality, command execution sinks, and infrastructure exposure.
-- **Evidence Inspector**: Source file and line references, detection rules, and confidence for every asset and relationship.
+Options: `cyberscope --port 9000 --data-dir ~/.cyberscope`. Results persist in `.cyberscope/scans.sqlite3` in the current directory unless `--data-dir` or `CYBERSCOPE_DATA_DIR` is set.
 
-## Analysis capabilities
+## What it shows
 
-1. **Understand Architecture & Structure**:
-   - Python backend frameworks (FastAPI, Flask, Django, Starlette) with literal routes and URL patterns.
-   - Frontend components (TypeScript / JavaScript `fetch` and Axios clients with literal base URLs).
-   - Docker container services, Dockerfile EXPOSE instructions, and published compose ports.
+| View | What you get |
+|---|---|
+| **Graph** | Entry points → auth boundaries → handlers/services → data stores and sinks. Click a node to trace its callers and its full outgoing chain. |
+| **Attack paths** | End-to-end paths from an external entry point to a database, external API or sensitive operation. |
+| **Assessment** | Public vs. authenticated entry points, user inputs, file upload/download, command execution, and unprotected paths to sensitive operations. |
+| **Inventory / Relationships** | Every asset and edge, filterable, with its evidence. |
+| **Coverage** | What was parsed, what was skipped, and why. |
 
-2. **Security-Relevant Attack Surface Identification**:
-   - **External Entry Points**: Public and authenticated API routes, frontend callers, published Docker ports.
-   - **User-Controlled Input**: Route path parameters (`{param}`, `<id>`), query parameters, body payloads, file upload parameters.
-   - **Authentication Boundaries**: FastAPI security dependencies (`OAuth2PasswordBearer`, `HTTPBearer`, `APIKey`), Flask login/JWT guards, Django login/permission decorators, and authentication middleware.
-   - **Sensitive Operations & Data Sinks**:
-     - Database connections (SQLite, PostgreSQL, MySQL, MongoDB, Redis, SQLAlchemy, Tortoise ORM, Peewee).
-     - File upload (`UploadFile`, `File`, `request.files`) and download handlers (`FileResponse`, `send_file`).
-     - System command execution (`subprocess.run`, `subprocess.Popen`, `os.system`, etc.).
-     - External third-party integrations (AWS SDK `boto3`, Stripe, SendGrid, Twilio, OpenAI, external HTTP endpoints).
+## What it detects
 
-3. **Relationship Mapping & Path Tracing**:
-   - Multi-hop deterministic execution paths: `Frontend Entry Point → API Route → Auth Boundary → Handler → Service → Database / Sensitive Sink`.
-   - Distinguishes directly discovered AST relationships from inferred multi-hop chains.
+| Area | Supported |
+|---|---|
+| Backend routes | FastAPI, Flask, Django, Starlette: literal routes, `include_router` / blueprint prefixes |
+| Frontend callers | TypeScript / JavaScript `fetch` and Axios with literal URLs and `baseURL` |
+| Auth boundaries | FastAPI `OAuth2PasswordBearer` / `HTTPBearer` / `APIKey*` via `Depends`, Flask-Login, Flask-JWT-Extended, Django login/permission decorators, auth middleware |
+| User input | Path, query and body parameters, file uploads |
+| Data stores | SQLite, PostgreSQL, MySQL, MongoDB, Redis, SQLAlchemy, Tortoise, Peewee |
+| Sensitive sinks | `subprocess.*`, `os.system`, file upload/download (`UploadFile`, `FileResponse`, `send_file`) |
+| External services | `requests`, `httpx`, `urllib`, boto3, Stripe, SendGrid, Twilio, OpenAI |
+| Infrastructure | Dockerfile `EXPOSE`, Compose services and published ports |
 
-4. **Evidence & Determinism**:
-   - Every asset and relationship carries source file paths, line ranges, and extraction rules.
-   - No AI, LLMs, or external APIs are used. Submitted code is never executed.
+Paths are statically traceable connections. They don't prove runtime reachability or exploitability, and a declared auth guard is not verified to be enforced. The exact rules and limits are in [docs/analysis-rules.md](docs/analysis-rules.md).
 
-## Try Milestone 2
+## Deploying
 
-Upload [examples/relationship-demo.zip](examples/relationship-demo.zip) to the prototype. It demonstrates frontend requests, nested route prefixes, a handler/helper/SQLite chain, bearer authentication declarations, and an external HTTP integration. The [demo source](examples/relationship-demo/README.md) describes the expected graph. This fixture is for static analysis and is not a configured runnable application.
+CyberScope has two parts with different hosting needs.
 
-## Verify
+**Static demo (Vercel, Netlify, GitHub Pages).** This is the UI with precomputed results and no backend, so visitors can explore a real graph straight away. Importing the repo into Vercel picks up [`vercel.json`](vercel.json) with no extra settings. To refresh or add demo scans:
 
 ```sh
-.venv/bin/python -m pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -v
+.venv/bin/python scripts/build_demo.py generate --repo https://github.com/owner/repo   # writes demo/, commit it
+python3 scripts/build_demo.py site                                                      # assembles dist/
+```
+
+**Full scanner (Docker).** Scans need a long-running worker process, `git` and a writable disk, so they can't run on serverless platforms. Use a container host such as Fly.io, Railway or Render:
+
+```sh
+docker build -t cyberscope .
+docker run -p 8000:8000 -e CYBERSCOPE_ALLOWED_HOSTS=scope.example.com cyberscope
+```
+
+> CyberScope has no user accounts or rate limiting. If you expose the full scanner beyond your own machine, put it behind authentication (for example Cloudflare Access or an OAuth proxy).
+
+## Development
+
+```sh
+.venv/bin/pip install -e ".[dev]"
+.venv/bin/python -m pytest -q
 node --check cyberscope/static/app.js
 ```
 
-Tests use temporary repositories and ZIP fixtures, including real worker-process scans through the HTTP API. They require no external repositories or network calls.
+Tests build temporary repositories and ZIP fixtures and run real worker-process scans through the HTTP API, with no network access. See [CONTRIBUTING.md](CONTRIBUTING.md) to add detection rules, and [SECURITY.md](SECURITY.md) to report vulnerabilities.
+
+## License
+
+[MIT](LICENSE). Bundles [Cytoscape.js](https://js.cytoscape.org/) (MIT, see `cyberscope/static/vendor/`).

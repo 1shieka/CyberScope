@@ -1,0 +1,12 @@
+[
+  {
+    "id": "relationship-demo",
+    "source_kind": "example",
+    "source": "examples/relationship-demo",
+    "status": "completed",
+    "stage": "Analysis complete",
+    "progress": 100,
+    "created_at": "2026-12-14T09:22:45.518091+00:00",
+    "error": null
+  }
+]

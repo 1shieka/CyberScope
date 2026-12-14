@@ -2,15 +2,14 @@
 const $ = id => document.getElementById(id);
 let current = null, cy = null, polling = null, generation = 0, securityOnly = true;
 
-const colors = {
-  application: '#818cf8',
-  infrastructure: '#c8a1ed',
-  dependency: '#e5bb7d',
-  network: '#38bdf8',
-  data: '#ec4899',
-  identity: '#eab308',
-  sensitive: '#ef4444'
-};
+const CATEGORIES = ['application', 'infrastructure', 'dependency', 'network', 'data', 'identity', 'sensitive'];
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const colors = {};
+function readTokens() {
+  for (const c of CATEGORIES) colors[c] = css(`--${c}`);
+  for (const t of ['bg', 'panel', 'line', 'line-strong', 'text', 'muted', 'faint', 'accent', 'warn', 'danger']) colors[t] = css(`--${t}`);
+}
+const human = value => String(value ?? '').replaceAll('_', ' ');
 
 const shapes = {
   application: 'round-rectangle',
@@ -34,7 +33,15 @@ function message(text = '') {
   $('message').hidden = !text;
 }
 
+// Demo mode: a static build (scripts/build_demo.py) serves precomputed scans as JSON, with no backend.
+const DEMO = document.documentElement.dataset.mode === 'demo';
+const REPO_URL = 'https://github.com/1shieka/CyberScope';
+
 async function api(path, options) {
+  if (DEMO) {
+    if (options?.method && options.method !== 'GET') throw new Error('This is a read-only demo. Run CyberScope locally to scan your own code.');
+    path = path === '/api/scans' ? '/demo/scans.json' : path.replace(/^\/api\/scans\/([\w-]+)$/, '/demo/scans/$1.json');
+  }
   const response = await fetch(path, options);
   const data = await response.json();
   if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Request could not be completed');
@@ -42,7 +49,7 @@ async function api(path, options) {
 }
 
 function busy(value) {
-  document.querySelectorAll('.submission button,.submission input').forEach(el => el.disabled = value);
+  document.querySelectorAll('.submission button,.submission input').forEach(el => el.disabled = value || DEMO);
 }
 
 function evidence(parent, item) {
@@ -55,6 +62,22 @@ function evidence(parent, item) {
     );
     parent.append(block);
   }
+}
+
+function authTag(status, long = false) {
+  if (status === 'authenticated') return node('span', long ? 'auth declared' : 'auth', 'tag badge-auth');
+  if (status === 'public_unauthenticated') return node('span', long ? 'public / no auth' : 'public', 'tag badge-public');
+  return null;
+}
+
+function categoryTag(category) {
+  const tag = node('span', category, 'tag');
+  tag.dataset.category = category;
+  return tag;
+}
+
+function section(parent, title) {
+  parent.append(node('h4', title, 'section-title'));
 }
 
 function isSecurityAsset(asset) {
@@ -143,105 +166,74 @@ function focusNodeInGraph(nodeId) {
 function inspect(item, edge = false) {
   const root = $('inspection');
   root.replaceChildren();
-  root.append(node('h3', edge ? item.type.replaceAll('_', ' ') : item.name));
+  root.append(node('h2', edge ? human(item.type) : assetLabel(item)));
 
-  const tag = node('span', edge ? 'relationship' : item.category, 'tag');
-  if (!edge) tag.dataset.category = item.category;
-  root.append(tag, node('span', item.status, 'tag'));
+  const tags = node('div', undefined, 'tags');
+  root.append(tags);
 
   if (edge) {
+    tags.append(node('span', 'relationship', 'tag'), node('span', item.status, 'tag'));
     const names = new Map(current.result.assets.map(a => [a.id, assetLabel(a)]));
-    root.append(node('p', `${names.get(item.source)} → ${names.get(item.target)}`), node('code', item.rule));
+    root.append(node('p', `${names.get(item.source)} → ${names.get(item.target)}`, 'edge-line'));
   } else {
-    const role = item.attributes?.attack_surface_role || item.subtype;
-    root.append(node('span', role.replaceAll('_', ' '), 'tag'));
-
-    if (item.attributes?.auth_status === 'authenticated') {
-      root.append(node('span', 'AUTHENTICATED', 'tag badge-auth'));
-    } else if (item.attributes?.auth_status === 'public_unauthenticated') {
-      root.append(node('span', 'PUBLIC / UNAUTHENTICATED', 'tag badge-public'));
-    }
+    const sensitive = item.subtype === 'sensitive_operation' || item.attributes?.is_sensitive;
+    tags.append(categoryTag(sensitive ? 'sensitive' : item.category), node('span', human(item.attributes?.attack_surface_role || item.subtype), 'tag'), node('span', item.status, 'tag'));
+    const auth = authTag(item.attributes?.auth_status, true);
+    if (auth) tags.append(auth);
 
     if (item.attributes?.inputs?.length) {
-      const inputWrap = node('div', undefined, 'trace-box');
-      inputWrap.append(node('h4', 'Accepted User Inputs'));
-      const list = node('ul');
-      for (const inp of item.attributes.inputs) {
-        list.append(node('li', inp));
-      }
-      inputWrap.append(list);
-      root.append(inputWrap);
+      section(root, 'user inputs');
+      const list = node('ul', undefined, 'kv');
+      for (const inp of item.attributes.inputs) list.append(node('li', inp));
+      root.append(list);
     }
 
     const surfPaths = current.result.modules?.attack_surface?.attack_paths || [];
     const matchingPaths = surfPaths.filter(p => p.entry_point_id === item.id || p.hops.some(h => h.id === item.id));
-
     if (matchingPaths.length) {
-      const traceBox = node('div', undefined, 'trace-box');
-      traceBox.append(node('h4', `Execution Path Trace (${matchingPaths.length})`));
+      section(root, `execution trace${matchingPaths.length > 1 ? ` · 1 of ${matchingPaths.length}` : ''}`);
+      const list = node('ol', undefined, 'trace');
       const p = matchingPaths[0];
-
-      const stepsWrap = node('div', undefined, 'trace-steps');
       p.hops.forEach((hop, idx) => {
-        const step = node('div', undefined, 'trace-step');
-        step.append(node('span', String(idx + 1), 'trace-step-num'));
-
-        const content = node('div', undefined, 'trace-step-content');
-        const btn = node('button', hop.name, 'trace-step-btn');
+        const li = node('li');
+        const btn = node('button', hop.name, 'link');
         btn.title = `Focus ${hop.name}`;
         btn.addEventListener('click', () => focusNodeInGraph(hop.id));
-
-        const metaText = `${hop.role.replaceAll('_', ' ')}${hop.file ? ` · ${hop.file}:${hop.line}` : ''}`;
-        content.append(btn, node('div', metaText, 'trace-step-meta'));
-        step.append(content);
-        stepsWrap.append(step);
-
-        if (idx < p.hops.length - 1) {
-          stepsWrap.append(node('div', `↓ ${hop.edge_to_next ? hop.edge_to_next.replaceAll('_', ' ') : ''}`, 'trace-arrow'));
-        }
+        li.append(btn, node('span', `${human(hop.role)}${hop.file ? ` · ${hop.file}:${hop.line}` : ''}`, 'meta'));
+        if (idx < p.hops.length - 1 && hop.edge_to_next) li.append(node('span', human(hop.edge_to_next), 'via'));
+        list.append(li);
       });
-      traceBox.append(stepsWrap);
-      root.append(traceBox);
+      root.append(list);
     }
 
     if (item.technologies?.length) {
-      root.append(node('p', `Technologies: ${item.technologies.join(', ')}`));
+      section(root, 'technologies');
+      root.append(node('p', item.technologies.join(', '), 'sub'));
     }
   }
 
-  root.append(node('p', `${item.evidence.length} supporting evidence record${item.evidence.length === 1 ? '' : 's'}`));
+  section(root, `evidence · ${item.evidence.length}`);
   evidence(root, item);
+  if (edge) root.append(node('p', `rule: ${item.rule}`, 'sub'));
 
   if (!edge) {
-    const incoming = current.result.relationships.filter(e => e.target === item.id);
-    const outgoing = current.result.relationships.filter(e => e.source === item.id);
-
-    if (incoming.length) {
-      root.append(node('h3', 'Incoming Callers'));
-      for (const link of incoming) {
-        const other = current.result.assets.find(a => a.id === link.source);
-        if (other) {
-          const btn = node('button', `← ${link.type.replaceAll('_', ' ')} · ${assetLabel(other)}`, 'asset-button');
-          btn.addEventListener('click', () => focusNodeInGraph(other.id));
-          const p = node('p');
-          p.append(btn);
-          root.append(p);
-        }
+    const groups = [
+      ['incoming', '←', current.result.relationships.filter(e => e.target === item.id), 'source'],
+      ['outgoing', '→', current.result.relationships.filter(e => e.source === item.id), 'target']
+    ];
+    for (const [title, arrow, links, key] of groups) {
+      if (!links.length) continue;
+      section(root, `${title} · ${links.length}`);
+      const wrap = node('div', undefined, 'conn');
+      for (const link of links) {
+        const other = current.result.assets.find(a => a.id === link[key]);
+        if (!other) continue;
+        const btn = node('button', undefined, 'link');
+        btn.append(node('span', arrow, 'dir'), node('span', assetLabel(other)), node('span', human(link.type), 'rel'));
+        btn.addEventListener('click', () => focusNodeInGraph(other.id));
+        wrap.append(btn);
       }
-    }
-
-    if (outgoing.length) {
-      root.append(node('h3', 'Outgoing Connections'));
-      for (const link of outgoing) {
-        const other = current.result.assets.find(a => a.id === link.target);
-        if (other) {
-          const btn = node('button', `→ ${link.type.replaceAll('_', ' ')} · ${assetLabel(other)}`, 'asset-button');
-          btn.addEventListener('click', () => focusNodeInGraph(other.id));
-          const p = node('p');
-          p.append(btn);
-          root.append(p);
-        }
-      }
+      root.append(wrap);
     }
   }
 }
@@ -250,17 +242,26 @@ function renderRelationships(assets) {
   const root = $('relationships-view');
   root.replaceChildren();
   const edges = filteredEdges(assets), names = new Map(current.result.assets.map(a => [a.id, assetLabel(a)]));
-  root.append(node('p', 'Dashed graph connections are inferred from the evidence chain. Authentication declarations do not verify enforcement.', 'coverage-intro'));
+  root.append(node('p', 'Inferred edges are derived from the evidence chain. Declared authentication is not verified enforcement.', 'intro-line'));
   if (!edges.length) {
     root.append(node('p', 'No relationships match these filters.', 'empty'));
     return;
   }
+  const table = node('table', undefined, 'data-table'), head = node('tr');
+  for (const t of ['source → target', 'type', 'status', 'evidence']) head.append(node('th', t));
+  table.append(node('thead'));
+  table.firstChild.append(head);
+  const body = node('tbody');
   for (const edge of edges) {
-    const card = node('article', undefined, 'coverage-card'), button = node('button', `${names.get(edge.source)} → ${names.get(edge.target)}`, 'asset-button');
+    const row = node('tr'), cell = node('td'), button = node('button', `${names.get(edge.source)} → ${names.get(edge.target)}`, 'link');
     button.addEventListener('click', () => inspect(edge, true));
-    card.append(button, node('p', edge.type.replaceAll('_', ' ')), node('span', edge.status, 'tag'), node('span', `${edge.evidence.length} evidence records`, 'tag'));
-    root.append(card);
+    cell.append(button);
+    const status = node('td'); status.append(node('span', edge.status, 'tag'));
+    row.append(cell, node('td', human(edge.type), 'loc'), status, node('td', String(edge.evidence.length), 'loc'));
+    body.append(row);
   }
+  table.append(body);
+  root.append(table);
 }
 
 function renderGraph(assets) {
@@ -276,18 +277,12 @@ function renderGraph(assets) {
     ...assets.map(a => {
       let cat = a.category;
       if (a.subtype === 'sensitive_operation' || a.attributes?.is_sensitive) cat = 'sensitive';
-      let authStatus = a.attributes?.auth_status;
-      let borderColor = '#293142';
-      let borderWidth = 2;
-      if (a.attributes?.is_entry_point || a.subtype === 'api_route') {
-        borderWidth = 3.5;
-        borderColor = (authStatus === 'public_unauthenticated') ? '#f59e0b' : '#38bdf8';
-      } else if (cat === 'identity') {
-        borderWidth = 3;
-        borderColor = '#fef08a';
-      } else if (cat === 'sensitive' || a.subtype === 'sensitive_operation') {
-        borderWidth = 3;
-        borderColor = '#fca5a5';
+      const authStatus = a.attributes?.auth_status;
+      let borderColor = colors.bg;
+      let borderWidth = 0;
+      if ((a.attributes?.is_entry_point || a.subtype === 'api_route') && authStatus === 'public_unauthenticated') {
+        borderWidth = 2;
+        borderColor = colors.warn;
       }
       return {
         data: {
@@ -318,99 +313,89 @@ function renderGraph(assets) {
       {
         selector: 'node',
         style: {
-          'background-color': e => colors[e.data('category')] || '#64748b',
+          'background-color': e => colors[e.data('category')] || colors.muted,
           'shape': e => shapes[e.data('category')] || 'round-rectangle',
           'label': 'data(label)',
-          'color': '#f1f5f9',
+          'color': colors.text,
+          'font-family': css('--mono'),
           'font-size': 11,
-          'font-weight': 600,
           'text-valign': 'bottom',
-          'text-margin-y': 8,
-          'text-max-width': 150,
+          'text-margin-y': 6,
+          'text-max-width': 160,
           'text-wrap': 'ellipsis',
-          'width': 36,
-          'height': 36,
+          'text-outline-color': colors.panel,
+          'text-outline-width': 2,
+          'min-zoomed-font-size': 7,
+          'width': 16,
+          'height': 16,
           'border-width': 'data(borderWidth)',
           'border-color': 'data(borderColor)',
-          'transition-property': 'background-color, border-color, border-width, opacity',
-          'transition-duration': '0.18s'
+          'transition-property': 'opacity, border-width',
+          'transition-duration': '0.15s'
         }
       },
       {
         selector: 'edge',
         style: {
-          'width': 1.6,
-          'line-color': '#475569',
-          'target-arrow-color': '#64748b',
+          'width': 1,
+          'line-color': colors['line-strong'],
+          'target-arrow-color': colors['line-strong'],
           'target-arrow-shape': 'triangle',
-          'arrow-scale': 1.1,
+          'arrow-scale': 0.8,
           'curve-style': 'bezier',
-          'control-point-step-size': 55,
-          'label': 'data(label)',
-          'font-size': 8.5,
-          'color': '#94a3b8',
-          'text-background-color': '#0f172a',
-          'text-background-opacity': 0.9,
-          'text-background-padding': '3px',
+          'label': '',
+          'font-family': css('--mono'),
+          'font-size': 9,
+          'color': colors.muted,
+          'text-background-color': colors.panel,
+          'text-background-opacity': 1,
+          'text-background-padding': '2px',
           'text-rotation': 'autorotate',
           'transition-property': 'line-color, target-arrow-color, width, opacity',
-          'transition-duration': '0.18s'
+          'transition-duration': '0.15s'
         }
       },
       {
         selector: 'edge[status = "inferred"]',
-        style: {
-          'line-style': 'dashed',
-          'line-dash-pattern': [6, 4],
-          'line-color': '#818cf8',
-          'target-arrow-color': '#818cf8'
-        }
+        style: { 'line-style': 'dashed', 'line-dash-pattern': [4, 4] }
       },
       {
-        selector: '.highlighted',
-        style: {
-          'border-width': 4.5,
-          'border-color': '#ffffff',
-          'opacity': 1,
-          'z-index': 999
-        }
+        selector: 'node:selected, .highlighted',
+        style: { 'border-width': 2, 'border-color': colors.text, 'z-index': 999 }
       },
       {
         selector: '.highlighted-edge',
         style: {
-          'width': 3.2,
-          'line-color': '#38bdf8',
-          'target-arrow-color': '#38bdf8',
-          'color': '#e2e8f0',
-          'opacity': 1,
+          'width': 1.6,
+          'line-color': colors.accent,
+          'target-arrow-color': colors.accent,
+          'label': 'data(label)',
           'z-index': 998
         }
       },
       {
         selector: '.dimmed',
-        style: {
-          'opacity': 0.12
-        }
+        style: { 'opacity': 0.12 }
       }
     ],
-    layout: {
-      name: 'cose',
-      animate: false,
-      randomize: false,
-      nodeDimensionsIncludeLabels: true,
-      nodeRepulsion: () => 120000,
-      nodeOverlap: 40,
-      idealEdgeLength: () => 280,
-      edgeElasticity: () => 100,
-      gravity: 0.25,
-      numIter: 1500,
-      componentSpacing: 160,
-      padding: 70
-    },
-    minZoom: 0.08,
-    maxZoom: 3,
-    wheelSensitivity: 0.22
+    layout: { name: 'preset' },
+    minZoom: 0.15,
+    maxZoom: 3
   });
+
+  // Layered, left-to-right: entry points on the left, sinks on the right.
+  cy.layout({
+    name: 'breadthfirst',
+    directed: true,
+    roots: cy.nodes().roots(),
+    spacingFactor: 0.9,
+    avoidOverlap: true,
+    nodeDimensionsIncludeLabels: true,
+    animate: false,
+    padding: 40,
+    transform: (_node, pos) => ({ x: pos.y * 2.2, y: pos.x * 0.5 })
+  }).run();
+  if (cy.zoom() > 1.4) { cy.zoom(1.4); cy.center(); }
 
   const assetMap = new Map(assets.map(a => [a.id, a]));
   const edgeMap = new Map(edges.map(e => [e.id, e]));
@@ -442,71 +427,50 @@ function renderInventory(assets) {
     root.append(node('p', 'No assets match this view.', 'empty'));
     return;
   }
-  const table = node('table', undefined, 'inventory-table'), head = node('thead'), header = node('tr');
-  for (const title of ['Asset', 'Category / Role', 'Auth', 'Source']) header.append(node('th', title));
+  const table = node('table', undefined, 'data-table'), head = node('thead'), header = node('tr');
+  for (const title of ['asset', 'category', 'auth', 'source']) header.append(node('th', title));
   head.append(header);
   table.append(head);
   const body = node('tbody');
   for (const asset of assets) {
-    const row = node('tr'), name = node('td'), button = node('button', assetLabel(asset), 'asset-button');
+    const row = node('tr'), name = node('td'), button = node('button', assetLabel(asset), 'link');
     button.addEventListener('click', () => focusNodeInGraph(asset.id));
-    name.append(button, node('div', (asset.attributes?.attack_surface_role || asset.subtype).replaceAll('_', ' ')));
+    name.append(button, node('div', human(asset.attributes?.attack_surface_role || asset.subtype), 'sub'));
+    const cat = node('td');
+    cat.append(categoryTag(asset.subtype === 'sensitive_operation' || asset.attributes?.is_sensitive ? 'sensitive' : asset.category));
     const authTd = node('td');
-    if (asset.attributes?.auth_status === 'authenticated') {
-      authTd.append(node('span', 'Declared Auth', 'tag badge-auth'));
-    } else if (asset.attributes?.auth_status === 'public_unauthenticated') {
-      authTd.append(node('span', 'Public', 'tag badge-public'));
-    } else {
-      authTd.append(node('span', '—', 'tag'));
-    }
-    row.append(name, node('td', asset.category), authTd, node('td', `${asset.evidence[0].path}:${asset.evidence[0].line_start}`));
+    authTd.append(authTag(asset.attributes?.auth_status) || node('span', '—', 'sub'));
+    row.append(name, cat, authTd, node('td', `${asset.evidence[0].path}:${asset.evidence[0].line_start}`, 'loc'));
     body.append(row);
   }
   table.append(body);
   root.append(table);
 }
 
+function traceButton(id, label = 'trace') {
+  const btn = node('button', label, 'small-btn');
+  btn.addEventListener('click', () => focusNodeInGraph(id));
+  return btn;
+}
+
 function renderAttackPaths() {
   const root = $('paths-view');
   root.replaceChildren();
-  const surf = current?.result?.modules?.attack_surface;
-  const paths = surf?.attack_paths || [];
-
+  const paths = current?.result?.modules?.attack_surface?.attack_paths || [];
   if (!paths.length) {
     root.append(node('p', 'No end-to-end paths to sensitive operations or data stores were found.', 'empty'));
     return;
   }
-
-  root.append(node('p', `Discovered ${paths.length} static execution paths from external entry points to data stores, external services, and sensitive sinks.`, 'coverage-intro'));
-
+  root.append(node('p', `${paths.length} static execution path${paths.length === 1 ? '' : 's'} from external entry points to data stores, external services and sensitive sinks.`, 'intro-line'));
   for (const path of paths) {
-    const card = node('article', undefined, 'path-card');
-    const header = node('div', undefined, 'path-card-header');
-
-    const titleDiv = node('div');
-    titleDiv.append(node('strong', path.entry_point_name));
-    if (path.auth_status === 'authenticated') {
-      titleDiv.append(node('span', 'AUTHENTICATED', 'tag badge-auth'));
-    } else if (path.auth_status === 'public_unauthenticated') {
-      titleDiv.append(node('span', 'PUBLIC / UNAUTHENTICATED', 'tag badge-public'));
-    }
-    titleDiv.append(node('span', `Target: ${path.sink_name} (${path.sink_role})`, 'tag badge-sensitive'));
-    header.append(titleDiv);
-
-    const actions = node('div', undefined, 'path-actions');
-    const btn = node('button', 'Trace in graph', 'action-btn primary');
-    btn.addEventListener('click', () => focusNodeInGraph(path.entry_point_id));
-    actions.append(btn);
-    header.append(actions);
-
-    const chain = node('div', path.summary, 'path-chain');
-    card.append(header, chain);
-
-    if (path.evidence?.length) {
-      const evP = node('p', `Evidence at: ${path.evidence.map(e => `${e.path}:${e.line_start}`).slice(0, 4).join(', ')}`, 'relationship-note');
-      card.append(evP);
-    }
-
+    const card = node('article', undefined, 'card'), header = node('div', undefined, 'card-head'), title = node('div');
+    title.append(node('h3', path.entry_point_name));
+    const auth = authTag(path.auth_status);
+    if (auth) title.append(auth);
+    title.append(node('span', `→ ${path.sink_name}`, 'tag badge-sensitive'));
+    header.append(title, traceButton(path.entry_point_id));
+    card.append(header, node('div', path.summary, 'chain'));
+    if (path.evidence?.length) card.append(node('p', path.evidence.map(e => `${e.path}:${e.line_start}`).slice(0, 4).join('  ·  ')));
     root.append(card);
   }
 }
@@ -517,71 +481,69 @@ function renderSecurityChecks() {
   const surf = current?.result?.modules?.attack_surface;
   const summary = surf?.summary || {};
 
-  const stats = node('div', undefined, 'stats-grid');
-  stats.append(
-    statCard('Public Entry Points', summary.public_entry_points ?? '—'),
-    statCard('Authenticated Routes', summary.authenticated_entry_points ?? '—'),
-    statCard('Data Stores', summary.data_stores ?? '—'),
-    statCard('External Services', summary.external_services ?? '—'),
-    statCard('Sensitive Sinks', summary.sensitive_operations ?? '—'),
-    statCard('Attack Paths', summary.attack_paths ?? '—')
-  );
+  const stats = node('div', undefined, 'stats');
+  for (const [title, value] of [
+    ['public entry points', summary.public_entry_points],
+    ['authenticated routes', summary.authenticated_entry_points],
+    ['data stores', summary.data_stores],
+    ['external services', summary.external_services],
+    ['sensitive sinks', summary.sensitive_operations],
+    ['attack paths', summary.attack_paths]
+  ]) {
+    const card = node('div');
+    card.append(node('span', title), node('strong', String(value ?? '—')));
+    stats.append(card);
+  }
   root.append(stats);
 
   const unprot = surf?.unprotected_sensitive_paths || [];
   if (unprot.length) {
-    const alert = node('div', undefined, 'path-card');
-    alert.style.borderColor = '#ef4444';
+    const alert = node('div', undefined, 'card alert');
     alert.append(
-      node('h3', `⚠️ ${unprot.length} Unprotected Path${unprot.length === 1 ? '' : 's'} to Sensitive Operations`),
-      node('p', 'These entry points lack declared authentication but reach data stores, external APIs, or sensitive operations.')
+      node('h3', `${unprot.length} unprotected path${unprot.length === 1 ? '' : 's'} to sensitive operations`),
+      node('p', 'These entry points have no declared authentication but reach data stores, external APIs, or sensitive operations.')
     );
     for (const p of unprot) {
-      const row = node('div', undefined, 'path-card-header');
-      row.append(node('strong', p.entry_point_name), node('span', p.summary, 'relationship-note'));
-      const btn = node('button', 'Trace in graph', 'action-btn');
-      btn.addEventListener('click', () => focusNodeInGraph(p.entry_point_id));
-      row.append(btn);
+      const row = node('div', undefined, 'alert-row'), text = node('div');
+      text.append(node('strong', p.entry_point_name), node('span', p.summary, 'sub'));
+      row.append(text, traceButton(p.entry_point_id));
       alert.append(row);
     }
     root.append(alert);
   }
 
-  const notice = node('div', undefined, 'notice');
+  const notice = node('div', undefined, 'note');
   notice.append(
-    node('p', 'DETERMINISTIC ARCHITECTURE ASSESSMENT', 'eyebrow'),
-    node('h3', 'Static Attack Surface Discovery'),
-    node('p', 'CyberScope extracts API entry points, authentication boundaries, and execution paths using AST parsing and configuration analysis. No code is executed, and no external AI services are invoked.'),
-    node('p', 'Discovered paths represent statically traceable code connections; they do not assert runtime reachability or exploitable vulnerabilities.')
+    node('p', 'CyberScope extracts entry points, authentication boundaries and execution paths with AST parsing and configuration analysis. No code is executed and no external AI services are called.'),
+    node('p', 'Paths are statically traceable code connections. They do not assert runtime reachability or exploitability.')
   );
   root.append(notice);
-}
-
-function statCard(title, count) {
-  const card = node('div', undefined, 'stat-card');
-  card.append(node('span', title), node('strong', String(count)));
-  return card;
 }
 
 function renderCoverage() {
   const root = $('coverage-view');
   root.replaceChildren();
-  root.append(node('p', 'Coverage describes the bounded parser scope. Partial coverage leaves unsupported behavior unresolved.', 'coverage-intro'));
+  root.append(node('p', 'Coverage describes the bounded parser scope. Partial coverage leaves unsupported behavior unresolved.', 'intro-line'));
   for (const c of current.result.coverage) {
-    const card = node('article', undefined, 'coverage-card');
-    card.append(node('h3', c.technology), node('span', c.status.replaceAll('_', ' '), 'tag'), node('span', c.dimension.replaceAll('_', ' '), 'tag'), node('p', c.scope));
-    if (c.files_seen) card.append(node('p', `${c.files_analyzed} of ${c.files_seen} encountered file observations processed`));
-    for (const limitation of c.limitations) card.append(node('p', limitation));
+    const card = node('article', undefined, 'card'), head = node('div', undefined, 'card-head'), title = node('div');
+    title.append(node('h3', c.technology), node('span', human(c.status), 'tag'), node('span', human(c.dimension), 'tag'));
+    head.append(title);
+    card.append(head, node('p', c.scope));
+    if (c.files_seen) card.append(node('p', `${c.files_analyzed} / ${c.files_seen} file observations processed`));
+    for (const limitation of c.limitations) card.append(node('p', `– ${limitation}`));
     root.append(card);
   }
   const skipped = current.result.files.filter(f => f.status !== 'analyzed');
   if (skipped.length) {
-    root.append(node('h3', 'Files and directories outside analysis'));
+    section(root, `outside analysis · ${skipped.length}`);
+    const table = node('table', undefined, 'data-table'), body = node('tbody');
     for (const f of skipped) {
-      const card = node('div', undefined, 'coverage-card');
-      card.append(node('strong', f.path), node('p', f.reason));
-      root.append(card);
+      const row = node('tr');
+      row.append(node('td', f.path), node('td', f.reason, 'loc'));
+      body.append(row);
     }
+    table.append(body);
+    root.append(table);
   }
 }
 
@@ -606,7 +568,7 @@ function renderResult() {
   $('file-count').textContent = result.files.filter(f => f.status === 'analyzed').length;
 
   const selected = $('relationship-type').value;
-  $('relationship-type').replaceChildren(node('option', 'All relationships'));
+  $('relationship-type').replaceChildren(node('option', 'all relationships'));
   $('relationship-type').firstChild.value = '';
   for (const type of [...new Set(result.relationships.map(e => e.type))].sort()) {
     const option = node('option', type.replaceAll('_', ' '));
@@ -618,13 +580,18 @@ function renderResult() {
   renderCoverage();
 }
 
+function scanLabel(scan) {
+  if (scan.source_kind === 'github') return scan.source.replace('https://github.com/', '').replace(/\.git$/, '');
+  return scan.source_kind === 'zip' ? 'uploaded.zip' : scan.source;
+}
+
 async function recent() {
   const list = await api('/api/scans');
   const selected = current?.id;
-  $('recent-scans').replaceChildren(node('option', 'Select a scan'));
+  $('recent-scans').replaceChildren(node('option', list.length ? 'recent scans' : 'no scans yet'));
   $('recent-scans').firstChild.value = '';
   for (const scan of list) {
-    const option = node('option', `${scan.source_kind === 'github' ? scan.source.replace('https://github.com/', '').replace(/\.git$/, '') : 'Uploaded ZIP'} · ${scan.status}`);
+    const option = node('option', `${scanLabel(scan)} · ${scan.status}`);
     option.value = scan.id;
     $('recent-scans').append(option);
   }
@@ -636,7 +603,7 @@ function clearResult() {
   $('graph-empty').hidden = false;
   for (const id of ['asset-count', 'edge-count', 'route-count', 'path-count', 'sink-count', 'file-count']) $(id).textContent = '—';
   for (const id of ['inventory-view', 'relationships-view', 'coverage-view', 'paths-view', 'checks-view']) $(id).replaceChildren(node('p', 'Results will appear when analysis completes.', 'empty'));
-  $('inspection').replaceChildren(node('p', 'Select an endpoint or connection to inspect its evidence.'));
+  $('inspection').replaceChildren(node('p', 'Select a node, edge, or path to inspect its evidence.', 'inspector-empty'));
 }
 
 async function load(id, version = ++generation) {
@@ -647,8 +614,8 @@ async function load(id, version = ++generation) {
     const changed = current?.id !== id;
     current = scan;
     if (changed) clearResult();
-    $('scan-name').textContent = scan.source_kind === 'github' ? scan.source.replace('https://github.com/', '').replace(/\.git$/, '') : 'Uploaded application';
-    $('scan-meta').textContent = `${scan.status} · ${new Date(scan.created_at).toLocaleString()} · Static architecture & attack surface analysis`;
+    $('scan-name').textContent = scanLabel(scan);
+    $('scan-meta').textContent = `${scan.status} · ${new Date(scan.created_at).toLocaleString()}`;
     const running = ['queued', 'ingesting', 'analyzing', 'mapping'].includes(scan.status);
     busy(running);
     $('progress-panel').hidden = !running;
@@ -690,7 +657,7 @@ function switchTab(viewName) {
   }
   if (viewName === 'graph' && cy) {
     cy.resize();
-    cy.fit(undefined, 55);
+    cy.fit(undefined, 40);
   }
 }
 
@@ -721,7 +688,8 @@ $('recent-scans').addEventListener('change', event => {
 $('toggle-security-filter').addEventListener('click', () => {
   securityOnly = !securityOnly;
   $('toggle-security-filter').classList.toggle('active', securityOnly);
-  $('toggle-security-filter').textContent = securityOnly ? 'Security assets only' : 'All components';
+  $('toggle-security-filter').setAttribute('aria-pressed', String(securityOnly));
+  $('toggle-security-filter').textContent = securityOnly ? 'security only' : 'all components';
   renderFiltered();
 });
 
@@ -737,8 +705,26 @@ for (const button of document.querySelectorAll('[data-view]')) {
   button.addEventListener('click', () => switchTab(button.dataset.view));
 }
 
-$('fit').addEventListener('click', () => cy?.fit(undefined, 55));
+$('fit').addEventListener('click', () => cy?.fit(undefined, 40));
 $('zoom-in').addEventListener('click', () => cy?.zoom(cy.zoom() * 1.25));
 $('zoom-out').addEventListener('click', () => cy?.zoom(cy.zoom() / 1.25));
 
-recent().catch(error => message(error.message));
+function enableDemo() {
+  for (const el of document.querySelectorAll('.submission input, .submission button')) el.disabled = true;
+  $('repo-url').placeholder = 'read-only demo · run locally to scan your repo';
+  const banner = node('a', 'demo · run it locally →', 'demo-banner');
+  banner.href = REPO_URL;
+  banner.target = '_blank';
+  banner.rel = 'noopener';
+  document.querySelector('.topbar').append(banner);
+}
+
+readTokens();
+if (DEMO) {
+  enableDemo();
+  api('/api/scans')
+    .then(list => list[0] && load(list[0].id))
+    .catch(error => message(error.message));
+} else {
+  recent().catch(error => message(error.message));
+}

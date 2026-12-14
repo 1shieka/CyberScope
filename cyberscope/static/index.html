@@ -1,20 +1,140 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#10141e"><title>CyberScope · Intelligent Attack Surface Mapping</title><link rel="stylesheet" href="/static/styles.css"><script src="/static/vendor/cytoscape.min.js" defer></script><script src="/static/app.js" defer></script></head>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#09090b">
+  <meta name="description" content="Static, deterministic attack surface mapping for Python and TypeScript codebases.">
+  <title>CyberScope — attack surface mapping</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%2309090b'/%3E%3Ccircle cx='8' cy='8' r='4.5' fill='none' stroke='%2334d399' stroke-width='1.5'/%3E%3Ccircle cx='8' cy='8' r='1.3' fill='%2334d399'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/vendor/cytoscape.min.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
 <body>
-<header><a class="brand" href="/" aria-label="CyberScope home"><span class="brand-mark">⌘</span> CyberScope<span class="prototype">ATTACK SURFACE</span></a><span class="header-note">Intelligent static architecture & attack surface discovery.</span><span class="local-badge">LOCAL WORKSPACE</span></header>
-<main>
-<section class="intro"><div><p class="eyebrow">INTELLIGENT ATTACK SURFACE DISCOVERY &amp; MAPPING</p><h1>Understand your application.<br><span>Map its real attack surface.</span></h1><p class="intro-copy">Automatically map entry points, trace request execution to sensitive operations and data stores, and verify evidence at every connection.</p></div><div class="principle"><span class="orbit">◎</span><p>Source code in.<br>Attack surface out.</p><small>Deterministic analysis · No AI</small></div></section>
-<section class="submission" aria-label="Start an analysis"><form id="github-form"><label for="repo-url">Public GitHub repository</label><div class="input-row"><input type="url" id="repo-url" placeholder="https://github.com/owner/repository" required autocomplete="off"><button type="submit" class="primary">Analyze repository</button></div></form><div class="or">or</div><div class="upload-area"><label for="zip-input" class="upload-label">Upload application ZIP <span>Choose file</span></label><input id="zip-input" type="file" accept=".zip,application/zip"><small>Up to 25 MiB · Zip a local folder to analyze it</small></div></section>
+<header class="topbar">
+  <a class="brand" href="/" aria-label="CyberScope home">
+    <span class="brand-mark" aria-hidden="true"></span>cyberscope<span class="brand-tag">v0.2</span>
+  </a>
+
+  <section class="submission" aria-label="Start an analysis">
+    <form id="github-form" class="scan-form">
+      <label for="repo-url" class="sr-only">Public GitHub repository</label>
+      <span class="prompt" aria-hidden="true">$ scan</span>
+      <input type="url" id="repo-url" placeholder="https://github.com/owner/repository" required autocomplete="off" spellcheck="false">
+      <button type="submit" class="primary">Analyze <kbd>↵</kbd></button>
+    </form>
+    <div class="upload-area">
+      <label for="zip-input" class="upload-label" title="Upload a .zip up to 25 MiB">Upload .zip</label>
+      <input id="zip-input" type="file" accept=".zip,application/zip">
+    </div>
+  </section>
+
+  <div class="recent">
+    <label for="recent-scans" class="sr-only">Recent scans</label>
+    <select id="recent-scans"><option value="">Recent scans</option></select>
+  </div>
+</header>
+
 <p id="message" role="alert" hidden></p>
-<section id="progress-panel" class="progress-panel" hidden aria-live="polite"><div><strong id="progress-stage">Queued</strong><span id="progress-value">0%</span></div><progress id="progress" max="100" value="0"></progress></section>
-<section class="workspace-heading"><div><p class="eyebrow">ANALYSIS WORKSPACE</p><h2 id="scan-name">Your application, mapped.</h2><p id="scan-meta">Submit a repository or ZIP to begin. Every node and connection comes from your source.</p></div><div class="recent"><label for="recent-scans">Recent scans</label><select id="recent-scans"><option value="">Select a scan</option></select></div></section>
-<section id="metrics" class="metrics" aria-label="Scan metrics"><div><span>Assets discovered</span><strong id="asset-count">—</strong></div><div><span>Relationships</span><strong id="edge-count">—</strong></div><div><span>Declared routes</span><strong id="route-count">—</strong></div><div><span>Attack paths</span><strong id="path-count">—</strong></div><div><span>Data &amp; External sinks</span><strong id="sink-count">—</strong></div><div><span>Files analyzed</span><strong id="file-count">—</strong></div></section>
-<div class="workspace"><section class="explorer"><div class="toolbar"><div class="tabs" role="tablist" aria-label="Analysis views"><button role="tab" aria-selected="true" data-view="graph">Attack surface graph</button><button role="tab" aria-selected="false" data-view="paths">Attack paths</button><button role="tab" aria-selected="false" data-view="inventory">Asset inventory</button><button role="tab" aria-selected="false" data-view="relationships">Relationships</button><button role="tab" aria-selected="false" data-view="checks">Security assessment</button><button role="tab" aria-selected="false" data-view="coverage">Coverage</button></div><div class="filters"><button id="toggle-security-filter" class="filter-btn active" title="Show only attack surface assets">Security assets only</button><input id="search" type="search" placeholder="Search assets…" aria-label="Search assets"><select id="category" aria-label="Filter asset category"><option value="">All categories</option><option>application</option><option>infrastructure</option><option>dependency</option><option>network</option><option>data</option><option>identity</option></select><select id="relationship-type" aria-label="Filter relationship type"><option value="">All relationships</option></select></div></div>
-<div id="graph-view" class="view"><div id="graph" aria-label="Interactive application attack surface graph"></div><div id="graph-empty" class="empty"><span class="empty-symbol">⌘</span><h3>A clear view starts with your code.</h3><p>Your discovered assets and evidence-backed relationships will appear here.</p></div><div class="graph-controls"><button id="zoom-in" aria-label="Zoom in">+</button><button id="zoom-out" aria-label="Zoom out">−</button><button id="fit">Fit graph</button><button id="reset-highlight">Reset trace</button></div><div id="graph-caption">Click any endpoint to trace its execution path · Solid = directly discovered · Dashed = inferred</div></div>
-<div id="paths-view" class="view scroll-view" hidden><p class="empty">Traced attack paths will appear after analysis.</p></div>
-<div id="relationships-view" class="view scroll-view" hidden><p class="empty">Connections and their supporting evidence will appear after analysis.</p></div><div id="inventory-view" class="view scroll-view" hidden><p class="empty">No assets yet. Start a scan to explore your inventory.</p></div><div id="coverage-view" class="view scroll-view" hidden><p class="empty">Coverage is reported after analysis.</p></div><div id="checks-view" class="view scroll-view" hidden><div class="notice"><p class="eyebrow">ATTACK SURFACE &amp; SECURITY ASSESSMENT</p><h3>Deterministic Architecture Analysis</h3><p>Security findings and attack surface paths will appear here after analysis.</p></div></div>
-<div class="legend"><span data-category="network">Entry points</span><span data-category="identity">Auth boundaries</span><span data-category="application">Handlers &amp; Services</span><span data-category="data">Data stores</span><span data-category="sensitive">Sensitive sinks</span><span data-category="infrastructure">Infrastructure</span></div></section>
-<aside id="inspector" class="inspector"><p class="eyebrow">EVIDENCE INSPECTOR</p><div id="inspection"><div class="inspector-empty"><span>⊙</span><h3>Follow the evidence.</h3><p>Select an endpoint or connection to inspect its execution path, file location, and extraction evidence.</p></div></div></aside></div>
-<footer><span>CyberScope <span class="muted">/</span> Intelligent Attack Surface Discovery &amp; Mapping.</span><span>Python-first · Static AST analysis · Never executes submitted code</span></footer>
-</main></body></html>
+
+<section id="progress-panel" class="progress-panel" hidden aria-live="polite">
+  <span class="spinner" aria-hidden="true"></span>
+  <strong id="progress-stage">Queued</strong>
+  <progress id="progress" max="100" value="0"></progress>
+  <span id="progress-value">0%</span>
+</section>
+
+<section class="statusbar">
+  <div class="scan-id">
+    <h1 id="scan-name">no scan loaded</h1>
+    <p id="scan-meta">Submit a public GitHub repository or a ZIP to begin.</p>
+  </div>
+  <dl id="metrics" class="metrics" aria-label="Scan metrics">
+    <div><dt>assets</dt><dd id="asset-count">—</dd></div>
+    <div><dt>edges</dt><dd id="edge-count">—</dd></div>
+    <div><dt>routes</dt><dd id="route-count">—</dd></div>
+    <div><dt>attack paths</dt><dd id="path-count">—</dd></div>
+    <div><dt>sinks</dt><dd id="sink-count">—</dd></div>
+    <div><dt>files</dt><dd id="file-count">—</dd></div>
+  </dl>
+</section>
+
+<main class="workspace">
+  <section class="explorer">
+    <div class="toolbar">
+      <div class="tabs" role="tablist" aria-label="Analysis views">
+        <button role="tab" aria-selected="true" data-view="graph">Graph</button>
+        <button role="tab" aria-selected="false" data-view="paths">Attack paths</button>
+        <button role="tab" aria-selected="false" data-view="inventory">Inventory</button>
+        <button role="tab" aria-selected="false" data-view="relationships">Relationships</button>
+        <button role="tab" aria-selected="false" data-view="checks">Assessment</button>
+        <button role="tab" aria-selected="false" data-view="coverage">Coverage</button>
+      </div>
+      <div class="filters">
+        <button id="toggle-security-filter" class="toggle active" title="Show only attack surface assets" aria-pressed="true">security only</button>
+        <input id="search" type="search" placeholder="filter…" aria-label="Search assets" spellcheck="false">
+        <select id="category" aria-label="Filter asset category">
+          <option value="">all categories</option>
+          <option>application</option><option>infrastructure</option><option>dependency</option>
+          <option>network</option><option>data</option><option>identity</option>
+        </select>
+        <select id="relationship-type" aria-label="Filter relationship type"><option value="">all relationships</option></select>
+      </div>
+    </div>
+
+    <div class="views">
+      <div id="graph-view" class="view">
+        <div id="graph" aria-label="Interactive application attack surface graph"></div>
+        <div id="graph-empty" class="empty hero">
+          <p class="eyebrow">static · deterministic · no code execution</p>
+          <h2>Map the attack surface of any codebase.</h2>
+          <p>Entry points, auth boundaries, and every execution path to a database, external API, or sensitive sink — each backed by file and line evidence.</p>
+          <ol class="steps">
+            <li><span>01</span>Paste a GitHub URL or upload a ZIP</li>
+            <li><span>02</span>CyberScope parses routes, handlers and sinks</li>
+            <li><span>03</span>Click any node to trace its path</li>
+          </ol>
+        </div>
+        <div class="graph-controls" aria-label="Graph controls">
+          <button id="zoom-in" aria-label="Zoom in">+</button>
+          <button id="zoom-out" aria-label="Zoom out">−</button>
+          <button id="fit">fit</button>
+          <button id="reset-highlight">reset</button>
+        </div>
+        <div id="graph-caption">click a node to trace · ── discovered · ┄┄ inferred</div>
+      </div>
+      <div id="paths-view" class="view scroll-view" hidden><p class="empty">Traced attack paths will appear after analysis.</p></div>
+      <div id="relationships-view" class="view scroll-view" hidden><p class="empty">Relationships will appear after analysis.</p></div>
+      <div id="inventory-view" class="view scroll-view" hidden><p class="empty">No assets yet.</p></div>
+      <div id="coverage-view" class="view scroll-view" hidden><p class="empty">Coverage is reported after analysis.</p></div>
+      <div id="checks-view" class="view scroll-view" hidden><p class="empty">The assessment will appear after analysis.</p></div>
+    </div>
+
+    <div class="legend">
+      <span data-category="network">entry point</span>
+      <span data-category="identity">auth</span>
+      <span data-category="application">handler / service</span>
+      <span data-category="data">data store</span>
+      <span data-category="sensitive">sensitive sink</span>
+      <span data-category="infrastructure">infra</span>
+      <span data-category="dependency">dependency</span>
+    </div>
+  </section>
+
+  <aside id="inspector" class="inspector" aria-label="Evidence inspector">
+    <p class="panel-title">inspector</p>
+    <div id="inspection">
+      <div class="inspector-empty">
+        <p>Select a node, edge, or path to inspect its evidence, inputs, and execution trace.</p>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<footer class="footer">
+  <span>static AST analysis · submitted code is never executed · source deleted after each scan</span>
+  <span>cyberscope</span>
+</footer>
+</body>
+</html>
