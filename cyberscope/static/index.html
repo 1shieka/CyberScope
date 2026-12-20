@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#09090b">
-  <meta name="description" content="Static, deterministic attack surface mapping for Python and TypeScript codebases.">
-  <title>CyberScope — attack surface mapping</title>
+  <meta name="description" content="Static, deterministic attack surface mapping and vulnerability detection for Python and TypeScript codebases.">
+  <title>CyberScope — attack surface and vulnerability mapping</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%2309090b'/%3E%3Ccircle cx='8' cy='8' r='4.5' fill='none' stroke='%2334d399' stroke-width='1.5'/%3E%3Ccircle cx='8' cy='8' r='1.3' fill='%2334d399'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/styles.css">
   <script src="/static/vendor/cytoscape.min.js" defer></script>
@@ -54,6 +54,7 @@
     <div><dt>assets</dt><dd id="asset-count">—</dd></div>
     <div><dt>edges</dt><dd id="edge-count">—</dd></div>
     <div><dt>routes</dt><dd id="route-count">—</dd></div>
+    <div><dt>findings</dt><dd id="finding-count">—</dd></div>
     <div><dt>attack paths</dt><dd id="path-count">—</dd></div>
     <div><dt>sinks</dt><dd id="sink-count">—</dd></div>
     <div><dt>files</dt><dd id="file-count">—</dd></div>
@@ -65,6 +66,7 @@
     <div class="toolbar">
       <div class="tabs" role="tablist" aria-label="Analysis views">
         <button role="tab" aria-selected="true" data-view="graph">Graph</button>
+        <button role="tab" aria-selected="false" data-view="findings">Findings <span id="finding-tab-count" class="tab-count" hidden></span></button>
         <button role="tab" aria-selected="false" data-view="paths">Attack paths</button>
         <button role="tab" aria-selected="false" data-view="inventory">Inventory</button>
         <button role="tab" aria-selected="false" data-view="relationships">Relationships</button>
@@ -89,7 +91,7 @@
         <div id="graph-empty" class="empty hero">
           <p class="eyebrow">static · deterministic · no code execution</p>
           <h2>Map the attack surface of any codebase.</h2>
-          <p>Entry points, auth boundaries, and every execution path to a database, external API, or sensitive sink — each backed by file and line evidence.</p>
+          <p>Entry points, auth boundaries, every execution path to a database, external API, or sensitive sink, and the security flaws along them — each backed by file and line evidence.</p>
           <ol class="steps">
             <li><span>01</span>Paste a GitHub URL or upload a ZIP</li>
             <li><span>02</span>CyberScope parses routes, handlers and sinks</li>
@@ -104,6 +106,7 @@
         </div>
         <div id="graph-caption">click a node to trace · ── discovered · ┄┄ inferred</div>
       </div>
+      <div id="findings-view" class="view scroll-view" hidden><p class="empty">Security findings will appear after analysis.</p></div>
       <div id="paths-view" class="view scroll-view" hidden><p class="empty">Traced attack paths will appear after analysis.</p></div>
       <div id="relationships-view" class="view scroll-view" hidden><p class="empty">Relationships will appear after analysis.</p></div>
       <div id="inventory-view" class="view scroll-view" hidden><p class="empty">No assets yet.</p></div>
@@ -118,6 +121,7 @@
       <span data-category="data">data store</span>
       <span data-category="sensitive">sensitive sink</span>
       <span data-category="infrastructure">infra</span>
+      <span class="legend-finding">has finding</span>
       <span data-category="dependency">dependency</span>
     </div>
   </section>

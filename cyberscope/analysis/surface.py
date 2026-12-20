@@ -1,5 +1,6 @@
 """Deterministic static attack surface mapping and execution path tracing. No AI/LLMs."""
 import hashlib
+from collections import deque
 from typing import Any
 
 
@@ -110,6 +111,7 @@ def analyze(assets, relationships):
         'connects_to_database', 'calls_external_service', 'executes_command',
         'handles_file_upload', 'serves_file', 'makes_request', 'calls_api'
     }
+    SHORTCUT_EDGES = {'connects_to_database', 'executes_command', 'handles_file_upload', 'serves_file'}
 
     attack_paths = []
     seen_path_hashes = set()
@@ -128,90 +130,99 @@ def analyze(assets, relationships):
                         ep_auth = 'authenticated'
                         break
 
-        # DFS stack: (current_id, path_node_ids, edge_types, edge_records)
-        stack = [(ep_id, [ep_id], [], [])]
-        visits = 0
-
-        while stack and visits < 128:
-            curr_id, path_nodes, edge_types, edge_recs = stack.pop()
-            visits += 1
-
-            if len(path_nodes) > 10:
-                continue
-
+        # Breadth-first search with a visited set: every reachable sink is found once, via its
+        # shortest evidence chain, in O(V + E) per entry point. Enumerating every simple path
+        # instead grows exponentially with shared helpers and silently dropped sinks at a cap.
+        parents = {ep_id: None}
+        queue = deque([ep_id])
+        reached = []
+        while queue:
+            curr_id = queue.popleft()
             if curr_id in sensitive_sink_ids and curr_id != ep_id:
-                path_hash = hashlib.sha256('->'.join(path_nodes).encode()).hexdigest()[:16]
-                if path_hash not in seen_path_hashes:
-                    seen_path_hashes.add(path_hash)
-                    sink_asset = asset_map[curr_id]
-                    sink_role = _attrs(sink_asset).get('attack_surface_role', _subtype(sink_asset))
-                    is_unprotected = (ep_auth == 'public_unauthenticated')
+                reached.append(curr_id)
+            curr_edges = forward.get(curr_id, [])
+            # For routes with a handler, trace through the handler rather than the shortcut edges.
+            has_handler = any(k == 'handled_by' for _, k, _ in curr_edges)
+            for next_id, edge_kind, edge_obj in curr_edges:
+                if has_handler and edge_kind in SHORTCUT_EDGES:
+                    continue
+                if edge_kind in TRAVERSAL_EDGES and next_id not in parents and next_id in asset_map:
+                    parents[next_id] = (curr_id, edge_kind, edge_obj)
+                    queue.append(next_id)
 
-                    # Build hop list
-                    hops = []
-                    for idx, node_id in enumerate(path_nodes):
-                        node_asset = asset_map.get(node_id)
-                        if not node_asset:
-                            continue
-                        node_attrs = _attrs(node_asset)
-                        evs = _evidence(node_asset)
-                        first_ev = _ev_dict(evs[0]) if evs else {'path': '', 'line_start': 1}
-                        next_edge = edge_types[idx] if idx < len(edge_types) else None
-                        hops.append({
-                            'id': node_id,
-                            'name': _name(node_asset),
-                            'category': _category(node_asset),
-                            'subtype': _subtype(node_asset),
-                            'role': node_attrs.get('attack_surface_role', _subtype(node_asset)),
-                            'file': first_ev.get('path', ''),
-                            'line': first_ev.get('line_start', 1),
-                            'edge_to_next': next_edge
-                        })
+        for curr_id in reached:
+            path_nodes, edge_types, edge_recs = [curr_id], [], []
+            while parents[path_nodes[-1]] is not None:
+                prev_id, edge_kind, edge_obj = parents[path_nodes[-1]]
+                path_nodes.append(prev_id)
+                edge_types.append(edge_kind)
+                edge_recs.append(edge_obj)
+            path_nodes.reverse(); edge_types.reverse(); edge_recs.reverse()
+            path_hash = hashlib.sha256('->'.join(path_nodes).encode()).hexdigest()[:16]
+            if path_hash not in seen_path_hashes:
+                seen_path_hashes.add(path_hash)
+                sink_asset = asset_map[curr_id]
+                sink_role = _attrs(sink_asset).get('attack_surface_role', _subtype(sink_asset))
+                is_unprotected = (ep_auth == 'public_unauthenticated')
 
-                    # Path summary
-                    hop_labels = []
-                    for h in hops:
-                        role_tag = f" [{h['role']}]" if h['role'] in {'data_store', 'sensitive_sink', 'external_service'} else ""
-                        hop_labels.append(f"{h['name']}{role_tag}")
-                    summary_str = " → ".join(hop_labels)
-
-                    # Deduplicate evidence along path
-                    path_evs = []
-                    for edge in edge_recs:
-                        evs = _evidence(edge)
-                        for ev in evs:
-                            ed = _ev_dict(ev)
-                            if ed not in path_evs:
-                                path_evs.append(ed)
-
-                    attack_paths.append({
-                        'id': path_hash,
-                        'entry_point_id': ep_id,
-                        'entry_point_name': _name(ep),
-                        'entry_point_path': ep_attrs.get('declared_path', ep_attrs.get('path', _name(ep))),
-                        'methods': ep_attrs.get('methods', []),
-                        'auth_status': ep_auth,
-                        'is_unprotected_sensitive': is_unprotected,
-                        'sink_id': curr_id,
-                        'sink_name': _name(sink_asset),
-                        'sink_type': _subtype(sink_asset),
-                        'sink_role': sink_role,
-                        'hops': hops,
-                        'summary': summary_str,
-                        'evidence': path_evs
+                # Build hop list
+                hops = []
+                for idx, node_id in enumerate(path_nodes):
+                    node_asset = asset_map.get(node_id)
+                    if not node_asset:
+                        continue
+                    node_attrs = _attrs(node_asset)
+                    evs = _evidence(node_asset)
+                    first_ev = _ev_dict(evs[0]) if evs else {'path': '', 'line_start': 1}
+                    next_edge = edge_types[idx] if idx < len(edge_types) else None
+                    hops.append({
+                        'id': node_id,
+                        'name': _name(node_asset),
+                        'category': _category(node_asset),
+                        'subtype': _subtype(node_asset),
+                        'role': node_attrs.get('attack_surface_role', _subtype(node_asset)),
+                        'file': first_ev.get('path', ''),
+                        'line': first_ev.get('line_start', 1),
+                        'edge_to_next': next_edge
                     })
 
-            # For routes with a handler, prefer tracing through the handler rather than the shortcut connects_to_database edge
-            curr_edges = forward.get(curr_id, [])
-            has_handler = any(k == 'handled_by' for _, k, _ in curr_edges)
+                # Path summary
+                hop_labels = []
+                for h in hops:
+                    role_tag = f" [{h['role']}]" if h['role'] in {'data_store', 'sensitive_sink', 'external_service'} else ""
+                    hop_labels.append(f"{h['name']}{role_tag}")
+                summary_str = " → ".join(hop_labels)
 
-            for next_id, edge_kind, edge_obj in curr_edges:
-                if has_handler and edge_kind in {'connects_to_database', 'executes_command', 'handles_file_upload', 'serves_file'}:
-                    continue
-                if edge_kind in TRAVERSAL_EDGES and next_id not in path_nodes and next_id in asset_map:
-                    stack.append((next_id, path_nodes + [next_id], edge_types + [edge_kind], edge_recs + [edge_obj]))
+                # Deduplicate evidence along path
+                path_evs = []
+                for edge in edge_recs:
+                    evs = _evidence(edge)
+                    for ev in evs:
+                        ed = _ev_dict(ev)
+                        if ed not in path_evs:
+                            path_evs.append(ed)
+
+                attack_paths.append({
+                    'id': path_hash,
+                    'entry_point_id': ep_id,
+                    'entry_point_name': _name(ep),
+                    'entry_point_path': ep_attrs.get('declared_path', ep_attrs.get('path', _name(ep))),
+                    'methods': ep_attrs.get('methods', []),
+                    'auth_status': ep_auth,
+                    'is_unprotected_sensitive': is_unprotected,
+                    'sink_id': curr_id,
+                    'sink_name': _name(sink_asset),
+                    'sink_type': _subtype(sink_asset),
+                    'sink_role': sink_role,
+                    'hops': hops,
+                    'summary': summary_str,
+                    'evidence': path_evs
+                })
 
     # Compile entry point profiles with connection summaries
+    paths_by_entry = {}
+    for p in attack_paths:
+        paths_by_entry.setdefault(p['entry_point_id'], []).append(p)
     entry_point_profiles = []
     for ep in entry_points:
         ep_id = _id(ep)
@@ -241,7 +252,7 @@ def analyze(assets, relationships):
                 guards.append(_profile(asset_map[tgt_id]))
 
         # Connected sinks for this entry point
-        paths_for_ep = [p for p in attack_paths if p['entry_point_id'] == ep_id]
+        paths_for_ep = paths_by_entry.get(ep_id, [])
         sinks_reached = list({p['sink_name']: p['sink_type'] for p in paths_for_ep}.items())
 
         prof.update({

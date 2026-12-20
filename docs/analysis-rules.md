@@ -4,7 +4,7 @@
 
 Milestone 1 provides repository ingestion/discovery, explicit structural relationships and an interactive graph. Milestone 2 adds relationship intelligence across supported frontend and Python application patterns. Public HTTPS GitHub repositories and ZIP uploads enter the identical analysis pipeline. Local folders can be zipped; direct server-path submission is unavailable. CyberScope is local, single-user software, bound to loopback by default. Serverless hosts cannot run the Python/Git worker; see the README for the static demo build and container deployment.
 
-Supported repository observations: Python modules, imported frameworks, Flask/FastAPI application objects and literal route decorators, Django literal URL patterns, requirements.txt, pyproject.toml project dependencies, package.json metadata, Dockerfile EXPOSE and FROM, Compose services/depends_on/ports/image, and JSON/YAML configuration presence. No vulnerability checks or risk scores run yet.
+Supported repository observations: Python modules, imported frameworks, Flask/FastAPI application objects and literal route decorators, Django literal URL patterns, requirements.txt, pyproject.toml project dependencies, package.json metadata, Dockerfile EXPOSE and FROM, Compose services/depends_on/ports/image, and JSON/YAML configuration presence. Milestone 3 adds static security findings (below). Dependency CVE checks are not run.
 
 ## Milestone 2 extraction rules
 
@@ -21,6 +21,28 @@ Authentication rules recognize imported Flask-Login `login_required`, Flask-JWT-
 Outbound requests through literal Python `requests`, `httpx`, explicitly bound Requests/HTTPX clients and `urllib.request.urlopen`, plus supported frontend calls, produce HTTP-request assets and external-origin integrations. This does not identify arbitrary vendor SDK usage. URL userinfo, query values and fragments are discarded before persistence.
 
 Framework semantics referenced when defining these bounded rules: [FastAPI decorator dependencies](https://fastapi.tiangolo.com/tutorial/dependencies/dependencies-in-path-operation-decorators/), [Flask JWT guards](https://flask-jwt-extended.readthedocs.io/en/stable/basic_usage.html), [SQLAlchemy sessions](https://docs.sqlalchemy.org/en/20/orm/session_basics.html), and [Axios instances](https://axios-http.com/docs/instance).
+
+## Milestone 3 security findings
+
+`analysis/security.py` runs after relationship resolution on the same ASTs. It never executes code.
+
+**Module names** follow Python package rules: a file inside a chain of `__init__.py` packages is named from the topmost package (`backend/app/api/deps.py` → `app.api.deps`), so absolute imports resolve when the application lives in a subdirectory. Files outside any regular package keep their full repository path.
+
+**Sources.** Parameters of every resolved route handler, excluding `self`/`cls`, `request`, framework objects (`Request`, `Session`, `BackgroundTasks`, …), `Depends`/`Security` parameters, and parameters annotated with a module-level `Annotated[..., Depends()]` alias. Django views skip the first (request) argument. Attributes of a request parameter or the Flask global `request` (`args`, `form`, `json`, `files`, `headers`, `cookies`, `url`, …) are sources in handlers, helpers and Flask hooks (`errorhandler`, `before_request`, …).
+
+**Propagation.** Statement-ordered within a function: assignments, augmented assignments, f-strings, concatenation, `%`, `.format()`, containers, subscripts, attribute access and calls whose receiver or arguments are tainted. A top-level reassignment from a clean value clears taint; assignments inside branches and loops only add it, and loop bodies run twice. Tainted arguments to resolved module-level functions taint the matching parameters (positional and keyword), up to 8 call levels and 4,000 function analyses per scan. Class methods, helper return values beyond the call-propagation approximation, dynamic dispatch and JavaScript sinks are not traced.
+
+**Sanitizers.** `int`, `float`, `bool`, `len`, `shlex.quote`, `secure_filename`, `os.path.basename`, `uuid.UUID`, `html.escape`, `markupsafe.escape`, `urllib.parse.quote`, `re.escape`, `bleach.clean` and similar. Parameterized queries are clean because the query text is literal. An outbound URL whose literal scheme and host prefix the user input is not reported as SSRF.
+
+**Sinks.** SQL: `execute`/`executemany`/`executescript`/`raw`/`extra` and `sqlalchemy.text` with tainted query text (formatted text must contain SQL keywords). Commands: `os.system`/`os.popen` and `subprocess.*` with `shell=True`, a tainted command string or a tainted program; other tainted arguments are argument injection. Code: `eval`/`exec`/`compile`. Deserialization: `pickle`/`marshal`/`dill` loads, `yaml.load` without SafeLoader. Paths: `open`, `os`/`shutil` file operations, `send_file`, `FileResponse`, `pathlib` read/write on a tainted path and uploaded `FileStorage.save`. SSRF: `requests`/`httpx` calls and `urlopen`. Templates: `render_template_string`, `jinja2.Template`, `from_string`. HTML: `Markup`, `mark_safe`, `HTMLResponse`, and formatted strings returned from Flask handlers. Redirects: `redirect`/`RedirectResponse`.
+
+**Patterns** (no taint): `debug=True` and Django `DEBUG = True`, `verify=False`, unsafe `yaml.load`, MD5/SHA-1 without `usedforsecurity=False`, `jwt.decode` without signature verification or with the `none` algorithm, wildcard CORS, formatted SQL text, `shell=True` with a dynamic command, and credential-like names assigned string literals of 8+ characters that are not placeholders (test files excluded; the value is never persisted). A pattern is not repeated at a line that already has a taint finding of the same CWE.
+
+**Access control** (from the attack surface): a public route with a privileged path, and a public `POST`/`PUT`/`PATCH`/`DELETE` FastAPI/Flask route that reaches a data store or sensitive operation, excluding login/registration/token/webhook/health-style paths. When the repository has no recognized authentication mechanism at all, these findings are low confidence.
+
+**Ranking.** Each finding records the routes it was traced from. If any is public, exposure is `public` and the base severity stands; if all declare authentication, severity drops one level. Findings without a route are `not_traced`. Confidence is high for a flow within one handler and medium when it crosses calls. Each finding carries a rule, CWE, severity, confidence, location, remediation, a trace of source/propagation/call/sink steps, the involved asset IDs for graph highlighting and the frontend callers of its routes.
+
+**Attack paths** use one breadth-first search per entry point and report the shortest evidence chain to every reachable sink, in time linear in the graph size.
 
 ## Data models
 
@@ -43,13 +65,14 @@ cyberscope/
     frontend.py          JavaScript/TypeScript syntax-tree HTTP/client extraction
     relationships.py     map_relationships(discovery) -> list[Relationship]
     surface.py           analyze(assets, relationships) -> module status
-    vulnerabilities.py   detect(assets) -> module status
+    security.py          scan_security(builder) -> list[Finding] (taint and pattern rules)
+    vulnerabilities.py   detect(findings, assets, relationships, surface) -> ranked findings
   static/                HTML, CSS, JS, vendored Cytoscape
 tests/                   safety, parser and end-to-end regression tests
 docs/PROTOTYPE.md         this contract
 ```
 
-Ingestion returns a workspace root. Discovery returns assets, inventory, coverage and structured link observations. Relationship mapping resolves only those explicit observations and requires evidence/rule IDs. Surface analysis and vulnerability detection are independent modules returning `not_run` in this milestone. The UI reads persisted results; it creates no assets or edges.
+Ingestion returns a workspace root. Discovery returns assets, inventory, coverage and structured link observations. Relationship mapping resolves only those explicit observations and requires evidence/rule IDs. Surface analysis ranks entry points and paths; vulnerability detection combines security findings with that surface. The UI reads persisted results; it creates no assets or edges.
 
 ## Lifecycle and limits
 

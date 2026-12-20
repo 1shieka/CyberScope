@@ -147,6 +147,7 @@ class PythonIntelligence:
 
     def __init__(self, b, path, tree, module_name, module, aliases, objects, routes):
         self.path, self.module_name, self.module = path, module_name, module
+        self.tree = tree  # Retained for the security pass; never executed.
         self.aliases, self.objects = dict(aliases), objects
         self.exports, self.bindings, self.calls, self.registrations = {}, {}, [], []
         self.routes, self.requests, self.auth_edges, self.binding_uses = [], [], [], []
@@ -168,6 +169,15 @@ class PythonIntelligence:
                         self.aliases.pop(target.id, None)
         for name, asset in objects.items():
             self.exports[f'{module_name}.{name}'] = asset
+        # Module-level `Alias = Annotated[T, Depends(x)]` declarations, the FastAPI-recommended style.
+        self.annotated_aliases, self.annotated_uses = {}, []
+        for node in tree.body:
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Subscript) \
+                    and symbol(node.value.value).rsplit('.', 1)[-1] == 'Annotated':
+                deps = self.dependencies(node.value)
+                for target in (node.targets if isinstance(node, ast.Assign) else [node.target]):
+                    if isinstance(target, ast.Name) and deps:
+                        self.annotated_aliases[f'{module_name}.{target.id}'] = [ref for ref, _ in deps]
         self.object_meta = {}
         for node in tree.body:
             if isinstance(node, (ast.Assign, ast.AnnAssign)):
@@ -277,6 +287,12 @@ class PythonIntelligence:
     def add_dependencies(self, b, source, node, locals_):
         # Function defaults, Annotated parameters and decorator dependencies only.
         nodes = [node.args, *node.decorator_list] if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else [node]
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for arg in [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]:
+                if isinstance(arg.annotation, (ast.Name, ast.Attribute)):
+                    ev = b.evidence(self.path, 'python.annotated_dependency', arg.annotation.lineno,
+                                    'Parameter annotated with an Annotated[..., Depends()] alias')
+                    self.annotated_uses.append((source, self.resolve(arg.annotation), ev))
         for root in nodes:
             for ref, dep in self.dependencies(root):
                 ev = b.evidence(self.path, 'python.dependency', dep.lineno, 'Explicit FastAPI Depends/Security declaration')
@@ -412,6 +428,14 @@ def resolve_intelligence(b):
             ref = target
         return None, None, evidence
 
+    annotated = {}
+    for c in contexts:
+        annotated.update(c.annotated_aliases)
+    b.annotated_aliases = annotated
+    for c in contexts:
+        for source, alias, ev in c.annotated_uses:
+            for ref in annotated.get(alias, []):
+                c.calls.append((source, ref, 'depends_on', ev))
     for c in contexts:
         for source, target, kind, ev in c.calls:
             if kind == 'middleware_on':

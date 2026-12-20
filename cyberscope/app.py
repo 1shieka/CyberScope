@@ -50,6 +50,10 @@ class Jobs:
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+        except PermissionError:
+            # macOS reports EPERM, not ESRCH, when the group's only member has already exited.
+            if process.poll() is None:
+                process.kill()
         process.wait()
 
     def watch(self, process, scan_id):

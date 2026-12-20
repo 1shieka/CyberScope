@@ -120,6 +120,141 @@ function filteredEdges(assets) {
   return current.result.relationships.filter(e => ids.has(e.source) && ids.has(e.target) && (!type || e.type === type));
 }
 
+const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low'];
+
+function vulnerabilities() {
+  return current?.result?.modules?.vulnerabilities?.findings || [];
+}
+
+function findingsFor(assetId) {
+  return vulnerabilities().filter(f => f.assets?.includes(assetId));
+}
+
+function worstSeverity(findings) {
+  return SEVERITY_ORDER.find(level => findings.some(f => f.severity === level));
+}
+
+function severityTag(severity) {
+  return node('span', severity, `tag severity severity-${severity}`);
+}
+
+function exposureTag(exposure) {
+  if (exposure === 'public') return node('span', 'publicly reachable', 'tag badge-public');
+  if (exposure === 'authenticated') return node('span', 'behind auth', 'tag badge-auth');
+  return node('span', 'not route-traced', 'tag');
+}
+
+function highlightFinding(finding) {
+  switchTab('graph');
+  inspectFinding(finding);
+  if (!cy) return;
+  const nodes = cy.collection();
+  for (const id of finding.assets || []) {
+    const target = cy.getElementById(id);
+    if (target.length) nodes.merge(target);
+  }
+  if (!nodes.length) {
+    message('The components of this finding are hidden by the current graph filter. Switch to "all components" to see them.');
+    return;
+  }
+  cy.batch(() => {
+    cy.elements().removeClass('highlighted highlighted-edge dimmed').addClass('dimmed');
+    // Show the components named in the trace and the shortest graph connections between them.
+    const path = cy.collection().merge(nodes);
+    const list = nodes.toArray();
+    for (let i = 0; i + 1 < list.length; i++) {
+      const route = cy.elements().aStar({ root: list[i], goal: list[i + 1], directed: true });
+      if (route.found) path.merge(route.path);
+    }
+    path.removeClass('dimmed');
+    path.nodes().addClass('highlighted');
+    path.edges().addClass('highlighted-edge');
+  });
+  cy.fit(nodes, 80);
+}
+
+function inspectFinding(finding) {
+  const root = $('inspection');
+  root.replaceChildren(node('h2', finding.title));
+  const tags = node('div', undefined, 'tags');
+  tags.append(severityTag(finding.severity), node('span', finding.cwe, 'tag'), exposureTag(finding.exposure),
+    node('span', `${finding.confidence} confidence`, 'tag'), node('span', finding.status, 'tag'));
+  root.append(tags, node('p', finding.description, 'finding-text'));
+  if (finding.trace?.length) {
+    section(root, `data flow · ${finding.trace.length} step${finding.trace.length === 1 ? '' : 's'}`);
+    root.append(traceList(finding.trace));
+  }
+  if (finding.callers?.length) {
+    section(root, 'called from the frontend');
+    const list = node('ul', undefined, 'kv');
+    for (const caller of finding.callers) list.append(node('li', caller));
+    root.append(list);
+  }
+  section(root, 'remediation');
+  root.append(node('p', finding.remediation, 'finding-text'));
+  section(root, 'evidence');
+  evidence(root, { evidence: [finding.location] });
+}
+
+function traceList(steps) {
+  const list = node('ol', undefined, 'trace finding-trace');
+  for (const step of steps) {
+    const li = node('li');
+    li.dataset.kind = step.kind;
+    li.append(node('span', step.description), node('span', `${step.kind} · ${step.path}:${step.line}`, 'meta'));
+    if (step.asset) {
+      const btn = node('button', 'focus', 'link');
+      btn.addEventListener('click', () => focusNodeInGraph(step.asset));
+      li.append(btn);
+    }
+    list.append(li);
+  }
+  return list;
+}
+
+function renderFindings() {
+  const root = $('findings-view');
+  root.replaceChildren();
+  const module = current?.result?.modules?.vulnerabilities;
+  if (!module || module.status !== 'completed') {
+    root.append(node('p', 'This scan predates security analysis. Rescan the repository to detect vulnerabilities.', 'empty'));
+    return;
+  }
+  const summary = module.summary || {};
+  const stats = node('div', undefined, 'stats');
+  for (const level of SEVERITY_ORDER) {
+    const card = node('div', undefined, `stat-${level}`);
+    card.append(node('span', level), node('strong', String(summary[level] ?? 0)));
+    stats.append(card);
+  }
+  const reach = node('div');
+  reach.append(node('span', 'publicly reachable'), node('strong', String(summary.publicly_reachable ?? 0)));
+  stats.append(reach);
+  root.append(stats);
+
+  const query = $('search').value.trim().toLowerCase();
+  const items = (module.findings || []).filter(f => !query || [f.title, f.cwe, f.rule, f.location.path, f.description].join(' ').toLowerCase().includes(query));
+  if (!items.length) {
+    root.append(node('p', module.findings?.length ? 'No findings match the filter.' : 'No security findings were detected in the analyzed code.', 'empty'));
+  }
+  for (const f of items) {
+    const card = node('article', undefined, `card finding finding-${f.severity}`), head = node('div', undefined, 'card-head'), title = node('div');
+    title.append(severityTag(f.severity), node('h3', f.title), node('span', f.cwe, 'tag'), exposureTag(f.exposure));
+    const actions = node('div');
+    const details = node('button', 'details', 'small-btn');
+    details.addEventListener('click', () => inspectFinding(f));
+    const show = node('button', 'show in graph', 'small-btn');
+    show.addEventListener('click', () => highlightFinding(f));
+    actions.append(details, show);
+    head.append(title, actions);
+    card.append(head, node('p', `${f.location.path}:${f.location.line_start} · ${f.confidence} confidence`, 'loc-line'), node('p', f.description));
+    const source = f.trace?.find(s => s.kind === 'source'), sink = f.trace?.[f.trace.length - 1];
+    if (source && sink && sink !== source) card.append(node('div', `${source.description}  →  ${f.trace.length - 2 > 0 ? `${f.trace.length - 2} step${f.trace.length === 3 ? '' : 's'}  →  ` : ''}${sink.description}`, 'chain'));
+    root.append(card);
+  }
+  root.append(node('p', module.disclaimer, 'note'));
+}
+
 function highlightTrace(targetNode) {
   if (!cy) return;
   cy.batch(() => {
@@ -186,6 +321,19 @@ function inspect(item, edge = false) {
       const list = node('ul', undefined, 'kv');
       for (const inp of item.attributes.inputs) list.append(node('li', inp));
       root.append(list);
+    }
+
+    const related = findingsFor(item.id);
+    if (related.length) {
+      section(root, `security findings · ${related.length}`);
+      const wrap = node('div', undefined, 'conn');
+      for (const f of related) {
+        const btn = node('button', undefined, 'link');
+        btn.append(severityTag(f.severity), node('span', f.title), node('span', `${f.location.path}:${f.location.line_start}`, 'rel'));
+        btn.addEventListener('click', () => highlightFinding(f));
+        wrap.append(btn);
+      }
+      root.append(wrap);
     }
 
     const surfPaths = current.result.modules?.attack_surface?.attack_paths || [];
@@ -281,6 +429,14 @@ function renderGraph(assets) {
       let borderColor = colors.bg;
       let borderWidth = 0;
       if ((a.attributes?.is_entry_point || a.subtype === 'api_route') && authStatus === 'public_unauthenticated') {
+        borderWidth = 2;
+        borderColor = colors.warn;
+      }
+      const severity = worstSeverity(findingsFor(a.id));
+      if (severity === 'critical' || severity === 'high') {
+        borderWidth = 3;
+        borderColor = colors.danger;
+      } else if (severity) {
         borderWidth = 2;
         borderColor = colors.warn;
       }
@@ -488,7 +644,8 @@ function renderSecurityChecks() {
     ['data stores', summary.data_stores],
     ['external services', summary.external_services],
     ['sensitive sinks', summary.sensitive_operations],
-    ['attack paths', summary.attack_paths]
+    ['attack paths', summary.attack_paths],
+    ['security findings', current?.result?.modules?.vulnerabilities?.summary?.total]
   ]) {
     const card = node('div');
     card.append(node('span', title), node('strong', String(value ?? '—')));
@@ -514,7 +671,7 @@ function renderSecurityChecks() {
 
   const notice = node('div', undefined, 'note');
   notice.append(
-    node('p', 'CyberScope extracts entry points, authentication boundaries and execution paths with AST parsing and configuration analysis. No code is executed and no external AI services are called.'),
+    node('p', 'CyberScope extracts entry points, authentication boundaries and execution paths with AST parsing and configuration analysis, then traces user input to dangerous sinks. No code is executed and no external AI services are called.'),
     node('p', 'Paths are statically traceable code connections. They do not assert runtime reachability or exploitability.')
   );
   root.append(notice);
@@ -555,6 +712,7 @@ function renderFiltered() {
   renderRelationships(assets);
   renderAttackPaths();
   renderSecurityChecks();
+  renderFindings();
 }
 
 function renderResult() {
@@ -564,6 +722,11 @@ function renderResult() {
   $('edge-count').textContent = result.relationships.length;
   $('route-count').textContent = result.assets.filter(a => ['api_route', 'url_pattern'].includes(a.subtype)).length;
   $('path-count').textContent = surf?.summary?.attack_paths ?? '—';
+  const vulnSummary = result.modules?.vulnerabilities?.summary;
+  $('finding-count').textContent = vulnSummary ? vulnSummary.total : '—';
+  const urgent = vulnSummary ? (vulnSummary.critical || 0) + (vulnSummary.high || 0) : 0;
+  $('finding-tab-count').textContent = urgent;
+  $('finding-tab-count').hidden = !urgent;
   $('sink-count').textContent = (surf?.summary?.data_stores || 0) + (surf?.summary?.external_services || 0);
   $('file-count').textContent = result.files.filter(f => f.status === 'analyzed').length;
 
@@ -601,8 +764,9 @@ async function recent() {
 function clearResult() {
   if (cy) { cy.destroy(); cy = null; }
   $('graph-empty').hidden = false;
-  for (const id of ['asset-count', 'edge-count', 'route-count', 'path-count', 'sink-count', 'file-count']) $(id).textContent = '—';
-  for (const id of ['inventory-view', 'relationships-view', 'coverage-view', 'paths-view', 'checks-view']) $(id).replaceChildren(node('p', 'Results will appear when analysis completes.', 'empty'));
+  for (const id of ['asset-count', 'edge-count', 'route-count', 'finding-count', 'path-count', 'sink-count', 'file-count']) $(id).textContent = '—';
+  $('finding-tab-count').hidden = true;
+  for (const id of ['inventory-view', 'relationships-view', 'coverage-view', 'findings-view', 'paths-view', 'checks-view']) $(id).replaceChildren(node('p', 'Results will appear when analysis completes.', 'empty'));
   $('inspection').replaceChildren(node('p', 'Select a node, edge, or path to inspect its evidence.', 'inspector-empty'));
 }
 
@@ -651,7 +815,7 @@ function switchTab(viewName) {
   for (const b of document.querySelectorAll('[data-view]')) {
     b.setAttribute('aria-selected', String(b.dataset.view === viewName));
   }
-  for (const view of ['graph', 'paths', 'inventory', 'relationships', 'coverage', 'checks']) {
+  for (const view of ['graph', 'findings', 'paths', 'inventory', 'relationships', 'coverage', 'checks']) {
     const el = $(view + '-view');
     if (el) el.hidden = (view !== viewName);
   }

@@ -162,7 +162,7 @@ def test_api_zip_to_persisted_graph(tmp_path):
         assert scan['status'] == 'completed', scan
         assert scan['progress'] == 100
         result = scan['result']
-        assert result['modules']['vulnerabilities']['status'] == 'not_run'
+        assert result['modules']['vulnerabilities']['status'] == 'completed'
         graph = client.get(f'/api/scans/{scan_id}/graph').json()
         assert len(graph['nodes']) == len(result['assets'])
         assert len(graph['edges']) == len(result['relationships']) > 0

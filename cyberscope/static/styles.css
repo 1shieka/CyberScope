@@ -292,3 +292,24 @@ progress::-moz-progress-bar { background: var(--accent); }
 }
 .demo-banner:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .upload-area:has(input:disabled) .upload-label { opacity: .45; pointer-events: none; }
+
+/* Security findings */
+.tab-count { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 4px; margin-left: 4px; border-radius: 8px; background: var(--danger); color: var(--bg); font-size: 10px; font-weight: 600; }
+.severity { text-transform: uppercase; letter-spacing: .4px; font-weight: 600; }
+.severity-critical { --color: var(--bg); background: var(--danger); border-color: var(--danger); }
+.severity-high { --color: var(--danger); border-color: color-mix(in srgb, var(--danger) 55%, transparent); }
+.severity-medium { --color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+.severity-low { --color: var(--muted); }
+.card.finding { border-left-width: 3px; }
+.card.finding-critical, .card.finding-high { border-left-color: var(--danger); }
+.card.finding-medium { border-left-color: var(--warn); }
+.card.finding-low { border-left-color: var(--line-strong); }
+.card .loc-line { color: var(--faint); font-size: 12px; }
+.card-head > div:last-child { gap: 6px; }
+.stats .stat-critical strong, .stats .stat-high strong { color: var(--danger); }
+.stats .stat-medium strong { color: var(--warn); }
+.finding-text { color: var(--muted); font: 13px/1.6 var(--sans); margin-top: 8px; }
+.finding-trace li[data-kind="source"]::before { border-color: var(--warn); }
+.finding-trace li[data-kind="call"]::before { border-color: var(--network); }
+.finding-trace li .link { font-size: 11px; margin-top: 2px; }
+.legend .legend-finding::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; border: 2px solid var(--danger); margin-right: 6px; vertical-align: -1px; }

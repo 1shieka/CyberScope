@@ -11,6 +11,7 @@ from cyberscope.ingestion import MAX_FILE, MAX_FILES, MAX_EXPANDED, InputError
 from cyberscope.models import Asset, Coverage, Discovery, Evidence, FileRecord, Observation
 from cyberscope.analysis.intelligence import PythonIntelligence, resolve_intelligence
 from cyberscope.analysis.frontend import parse_frontend, resolve_frontend
+from cyberscope.analysis.security import scan_security
 
 EXCLUDED = {'.git', '.venv', 'venv', 'node_modules', '__pycache__', 'dist', 'build', '.cyberscope', '.pytest_cache', '.mypy_cache'}
 FRAMEWORKS = {'fastapi': 'FastAPI', 'flask': 'Flask', 'django': 'Django', 'starlette': 'Starlette', 'sqlalchemy': 'SQLAlchemy'}
@@ -37,6 +38,8 @@ class Builder:
         self.modules = {}
         self.imports = []
         self.intelligence = []
+        self.annotated_aliases = {}
+        self.package_dirs = set()
 
     def evidence(self, path, rule, line=1, description='Structural declaration identified'):
         return Evidence(path=safe(path), line_start=line, line_end=line, rule=rule, description=description)
@@ -78,9 +81,24 @@ def literal(node):
     return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 
+def module_path(path, package_dirs):
+    """Dotted module name as Python would import it: rooted at the topmost package above the file.
+
+    `backend/app/api/deps.py` with `app/__init__.py` imports as `app.api.deps`. Files outside any
+    regular package keep their full repository path, so namespace-package layouts still resolve.
+    """
+    parts = path.removesuffix('.py').split('/')
+    root = len(parts) - 1
+    while root > 0 and '/'.join(parts[:root]) in package_dirs:
+        root -= 1
+    if root == len(parts) - 1:
+        root = 0
+    return '.'.join(parts[root:])
+
+
 def parse_python(b, path, text):
     tree = ast.parse(text, filename=path)
-    module_name = path.removesuffix('.py').replace('/', '.')
+    module_name = module_path(path, b.package_dirs)
     if module_name.endswith('.__init__'):
         module_name = module_name[:-9]
     ev = b.evidence(path, 'python.module', description='Python source module')
@@ -268,6 +286,7 @@ def discover(root, progress=lambda *_: None):
                 raise InputError('Repository exceeds file inventory limits')
             if len(Path(rel).parts) > 20:
                 raise InputError('Repository exceeds directory depth limit')
+    b.package_dirs = {str(Path(rel).parent.as_posix()) for _, rel, _ in entries if Path(rel).name == '__init__.py'}
     for index, (p, path, size) in enumerate(entries):
         suffix = p.suffix.lower()
         name = p.name.lower()
@@ -290,6 +309,7 @@ def discover(root, progress=lambda *_: None):
                 text = raw.decode('utf-8-sig')
                 # Parse into a temporary builder to avoid keeping observations from failed files.
                 local = Builder()
+                local.package_dirs = b.package_dirs
                 parser(local, path, text)
                 for key, asset in local.assets.items():
                     if key not in b.assets:
@@ -323,6 +343,7 @@ def discover(root, progress=lambda *_: None):
             b.link(source, b.modules[target_name], 'imports', 'python.local_import', evidence)
     resolve_frontend(b)
     resolve_intelligence(b)
+    b.result.findings = scan_security(b)
     if any(f.status == 'skipped' for f in b.result.files):
         b.cover('configuration', 'Excluded inputs', False, 'Inventory exclusions', 'Some directories/files were excluded; contents not analyzed')
     for category in ('application', 'infrastructure', 'dependency', 'network', 'data', 'identity'):

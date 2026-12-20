@@ -53,11 +53,37 @@ class Observation(BaseModel):
     supporting_evidence: list[Evidence] = Field(default_factory=list)
     status: Literal['discovered', 'inferred'] = 'discovered'
 
+class TraceStep(BaseModel):
+    path: str
+    line: int = 1
+    kind: Literal['source', 'propagation', 'call', 'sink']
+    description: str
+    asset: str | None = None
+
+class Finding(BaseModel):
+    id: str
+    rule: str
+    cwe: str
+    title: str
+    category: Literal['injection', 'configuration', 'access_control', 'cryptography', 'secrets']
+    severity: Literal['critical', 'high', 'medium', 'low']
+    confidence: Literal['high', 'medium', 'low']
+    status: Literal['discovered', 'inferred'] = 'inferred'
+    description: str
+    remediation: str
+    location: Evidence
+    trace: list[TraceStep] = Field(default_factory=list)
+    entry_points: list[str] = Field(default_factory=list)
+    assets: list[str] = Field(default_factory=list)
+    exposure: Literal['public', 'authenticated', 'not_traced'] = 'not_traced'
+    callers: list[str] = Field(default_factory=list)
+
 class Discovery(BaseModel):
     assets: list[Asset] = Field(default_factory=list)
     observations: list[Observation] = Field(default_factory=list)
     coverage: list[Coverage] = Field(default_factory=list)
     files: list[FileRecord] = Field(default_factory=list)
+    findings: list[Finding] = Field(default_factory=list)
 
 class ScanResult(BaseModel):
     assets: list[Asset]

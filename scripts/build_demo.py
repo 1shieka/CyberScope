@@ -28,7 +28,9 @@ def generate(repos):
     from cyberscope.ingestion import clone_repository, validate_url
     from cyberscope.worker import analyze
 
-    sources = [('relationship-demo', 'example', 'examples/relationship-demo', lambda tmp: ROOT / 'examples' / 'relationship-demo')]
+    # The first scan is the one the demo opens to.
+    sources = [(name, 'example', f'examples/{name}', lambda tmp, name=name: ROOT / 'examples' / name)
+               for name in ('vulnerable-demo', 'relationship-demo')]
     for url in repos:
         url = validate_url(url)
         slug = re.sub(r'[^a-z0-9]+', '-', url.removeprefix('https://github.com/').removesuffix('.git').lower()).strip('-')

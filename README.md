@@ -1,8 +1,8 @@
 # CyberScope
 
-**Map the real attack surface of a codebase from source.**
+**Map the real attack surface of a codebase from source, and find the security flaws along it.**
 
-CyberScope finds an application's entry points, authentication boundaries and sensitive sinks, then traces the execution paths between them. Each node and edge in the graph links back to the file, line and rule that produced it.
+CyberScope finds an application's entry points, authentication boundaries and sensitive sinks, traces the execution paths between them, and follows user input along those paths to flag injection flaws, insecure configuration and missing authentication. Each node, edge and finding links back to the file, line and rule that produced it.
 
 [![CI](https://github.com/1shieka/CyberScope/actions/workflows/ci.yml/badge.svg)](https://github.com/1shieka/CyberScope/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11%2B-3776ab)
@@ -24,7 +24,7 @@ python3 -m venv .venv && .venv/bin/pip install -e .
 .venv/bin/cyberscope
 ```
 
-Open <http://localhost:8000>. Paste a public GitHub URL, or upload a ZIP of a local folder (up to 25 MiB). To try it immediately, upload [`examples/relationship-demo.zip`](examples/relationship-demo.zip).
+Open <http://localhost:8000>. Paste a public GitHub URL, or upload a ZIP of a local folder (up to 25 MiB). To try it immediately, upload [`examples/vulnerable-demo.zip`](examples/vulnerable-demo.zip), a small notes app with deliberately planted flaws ([expected findings](examples/vulnerable-demo/README.md)), or [`examples/relationship-demo.zip`](examples/relationship-demo.zip) for cross-file relationships.
 
 Options: `cyberscope --port 9000 --data-dir ~/.cyberscope`. Results persist in `.cyberscope/scans.sqlite3` in the current directory unless `--data-dir` or `CYBERSCOPE_DATA_DIR` is set.
 
@@ -33,6 +33,7 @@ Options: `cyberscope --port 9000 --data-dir ~/.cyberscope`. Results persist in `
 | View | What you get |
 |---|---|
 | **Graph** | Entry points → auth boundaries → handlers/services → data stores and sinks. Click a node to trace its callers and its full outgoing chain. |
+| **Findings** | Security flaws ranked by severity and reachability, each with a step-by-step data-flow trace from the HTTP input to the dangerous call, a CWE, and a fix. |
 | **Attack paths** | End-to-end paths from an external entry point to a database, external API or sensitive operation. |
 | **Assessment** | Public vs. authenticated entry points, user inputs, file upload/download, command execution, and unprotected paths to sensitive operations. |
 | **Inventory / Relationships** | Every asset and edge, filterable, with its evidence. |
@@ -51,7 +52,17 @@ Options: `cyberscope --port 9000 --data-dir ~/.cyberscope`. Results persist in `
 | External services | `requests`, `httpx`, `urllib`, boto3, Stripe, SendGrid, Twilio, OpenAI |
 | Infrastructure | Dockerfile `EXPOSE`, Compose services and published ports |
 
-Paths are statically traceable connections. They don't prove runtime reachability or exploitability, and a declared auth guard is not verified to be enforced. The exact rules and limits are in [docs/analysis-rules.md](docs/analysis-rules.md).
+## Security findings
+
+| Kind | Rules |
+|---|---|
+| Taint (user input → sink) | SQL injection, OS command and argument injection, code injection (`eval`/`exec`), unsafe deserialization (`pickle`, unsafe YAML), path traversal, SSRF, template injection, XSS, open redirect |
+| Configuration | Debug mode, TLS verification disabled, unsafe `yaml.load`, permissive CORS, unverified JWT signatures, weak hashes, hardcoded secrets (the value is never stored) |
+| Access control | Privileged routes and write routes that reach a data store or sensitive operation with no recognized authentication |
+
+Taint analysis starts at route-handler parameters and request objects (`request.args`, `request.json`, …), follows assignments, string formatting and calls into local helpers across files, and stops at recognized sanitizers such as `int()`, `shlex.quote`, `secure_filename` and parameterized queries. A finding reached from a public route keeps its base severity; one behind a recognized authentication guard drops a level.
+
+Paths are statically traceable connections. They don't prove runtime reachability or exploitability, and a declared auth guard is not verified to be enforced. Findings are likewise static: custom sanitizers, validation and authentication schemes may not be recognized. The exact rules and limits are in [docs/analysis-rules.md](docs/analysis-rules.md).
 
 ## Deploying
 

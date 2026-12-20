@@ -20,7 +20,9 @@ def analyze(root, progress=None, mapping=None):
     if mapping:
         mapping()
     edges = map_relationships(discovery)
-    result = ScanResult(assets=discovery.assets, relationships=edges, files=discovery.files, coverage=discovery.coverage, modules={'discovery': {'status': 'completed'}, 'relationships': {'status': 'completed', 'version': '2.0', 'scope': 'Static relationship intelligence; runtime behavior unverified'}, 'attack_surface': surface.analyze(discovery.assets, edges), 'vulnerabilities': vulnerabilities.detect(discovery.assets)})
+    attack_surface = surface.analyze(discovery.assets, edges)
+    findings = vulnerabilities.detect(discovery.findings, discovery.assets, edges, attack_surface)
+    result = ScanResult(assets=discovery.assets, relationships=edges, files=discovery.files, coverage=discovery.coverage, modules={'discovery': {'status': 'completed'}, 'relationships': {'status': 'completed', 'version': '2.0', 'scope': 'Static relationship intelligence; runtime behavior unverified'}, 'attack_surface': attack_surface, 'vulnerabilities': findings})
     return result.model_dump(mode='json')
 
 
